@@ -26,7 +26,7 @@ A custom, lightweight modern Linux OS stack built from scratch for the **2005 No
 
 | NetSurf Browser & Menu | iPhone US Keyboard |
 |---|---|
-| ![NetSurf Browser](mockups/n770_browser_toolbar.jpg) | ![iPhone US Keyboard](mockups/n770_kbd_iphone_abc.png) |
+| ![NetSurf Browser](mockups/n770_real_browser.png) | ![iPhone US Keyboard](mockups/n770_kbd_iphone_abc.png) |
 
 ---
 
