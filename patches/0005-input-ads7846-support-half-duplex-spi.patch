@@ -1,0 +1,38 @@
+diff --git a/drivers/input/touchscreen/ads7846.c b/drivers/input/touchscreen/ads7846.c
+index 212dafa0b..da216d9a4 100644
+--- a/drivers/input/touchscreen/ads7846.c
++++ b/drivers/input/touchscreen/ads7846.c
+@@ -1112,10 +1112,29 @@ static int ads7846_setup_spi_msg(struct ads7846 *ts,
+ 			packet->tx[l->offset + b].cmd = cmd;
+ 	}
+ 
+-	x->tx_buf = packet->tx;
+-	x->rx_buf = packet->rx;
+-	x->len = size;
+-	spi_message_add_tail(x, m);
++	if (ts->spi->controller->flags & SPI_CONTROLLER_HALF_DUPLEX) {
++		struct spi_transfer *hx;
++		unsigned int i;
++
++		hx = devm_kcalloc(&ts->spi->dev, 2 * offset, sizeof(*hx), GFP_KERNEL);
++		if (!hx)
++			return -ENOMEM;
++
++		for (i = 0; i < offset; i++) {
++			hx[2 * i].tx_buf = &packet->tx[i].cmd;
++			hx[2 * i].len = 1;
++			spi_message_add_tail(&hx[2 * i], m);
++
++			hx[2 * i + 1].rx_buf = &packet->rx[i].data;
++			hx[2 * i + 1].len = 2;
++			spi_message_add_tail(&hx[2 * i + 1], m);
++		}
++	} else {
++		x->tx_buf = packet->tx;
++		x->rx_buf = packet->rx;
++		x->len = size;
++		spi_message_add_tail(x, m);
++	}
+ 
+ 	return 0;
+ }

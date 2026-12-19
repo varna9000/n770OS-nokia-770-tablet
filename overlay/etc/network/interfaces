@@ -1,0 +1,17 @@
+# Loopback interface
+auto lo
+iface lo inet loopback
+
+# USB Ethernet gadget (g_ether) for development, SSH, and USB internet sharing
+auto usb0
+iface usb0 inet static
+    address 192.168.2.15
+    netmask 255.255.255.0
+    gateway 192.168.2.1
+    post-up printf "nameserver 1.1.1.1\nnameserver 8.8.8.8\n" > /tmp/resolv.conf; (/usr/bin/n770-timesync &)
+
+# Optional Wi-Fi interface (requires /lib/firmware/3826.arm and /etc/wpa_supplicant.conf)
+# auto wlan0
+# iface wlan0 inet dhcp
+#     pre-up wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant.conf
+#     post-down killall -q wpa_supplicant

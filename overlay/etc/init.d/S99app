@@ -1,0 +1,70 @@
+#!/bin/sh
+#
+# Launch the Nokia 770 LVGL MicroPython UI
+#
+
+APP_BIN="/usr/bin/micropython"
+APP_SCRIPT="/root/main.py"
+PIDFILE="/var/run/lvgl-app.pid"
+LOGFILE="/var/log/lvgl-app.log"
+
+case "$1" in
+  start)
+    if [ ! -x "$APP_BIN" ] || [ ! -f "$APP_SCRIPT" ]; then
+      echo "Skipping LVGL app: $APP_BIN or $APP_SCRIPT not installed yet"
+      exit 0
+    fi
+    echo "Starting Nokia 770 LVGL MicroPython UI..."
+    # Ensure exclusive ownership of /dev/fb0 and input devices (no overlapping launches)
+    if [ -f "$PIDFILE" ]; then
+      kill "$(cat "$PIDFILE")" 2>/dev/null || true
+    fi
+    killall n770-netsurf netsurf-fb micropython 2>/dev/null || true
+    # Silence kernel console printk so kernel logs do not draw over the LVGL framebuffer
+    if [ -w /proc/sys/kernel/printk ]; then
+      echo "1 4 1 7" > /proc/sys/kernel/printk
+    fi
+    # Disable framebuffer cursor blink on tty0 so it does not overwrite LVGL
+    if [ -w /sys/class/graphics/fbcon/cursor_blink ]; then
+      echo 0 > /sys/class/graphics/fbcon/cursor_blink
+    fi
+    # Start after brief settle so LVGL cleanly owns the 800x480 framebuffer (single instance)
+    (sleep 1; killall netsurf-fb micropython 2>/dev/null || true; exec "$APP_BIN" -X heapsize=6M "$APP_SCRIPT" >>"$LOGFILE" 2>&1) &
+    echo $! > "$PIDFILE"
+    ;;
+  faststart)
+    if [ ! -x "$APP_BIN" ] || [ ! -f "$APP_SCRIPT" ]; then
+      exit 0
+    fi
+    if [ -f "$PIDFILE" ]; then
+      kill "$(cat "$PIDFILE")" 2>/dev/null || true
+    fi
+    killall n770-netsurf netsurf-fb micropython 2>/dev/null || true
+    if [ -w /proc/sys/kernel/printk ]; then
+      echo "1 4 1 7" > /proc/sys/kernel/printk
+    fi
+    if [ -w /sys/class/graphics/fbcon/cursor_blink ]; then
+      echo 0 > /sys/class/graphics/fbcon/cursor_blink
+    fi
+    setsid "$APP_BIN" -X heapsize=6M "$APP_SCRIPT" </dev/null >>"$LOGFILE" 2>&1 &
+    echo $! > "$PIDFILE"
+    ;;
+  stop)
+    if [ -f "$PIDFILE" ]; then
+      echo "Stopping Nokia 770 LVGL MicroPython UI..."
+      kill "$(cat "$PIDFILE")" 2>/dev/null || true
+      rm -f "$PIDFILE"
+    fi
+    ;;
+  restart)
+    "$0" stop
+    sleep 1
+    "$0" start
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac
+
+exit 0

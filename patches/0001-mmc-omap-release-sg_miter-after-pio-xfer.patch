@@ -1,0 +1,13 @@
+diff --git a/drivers/mmc/host/omap.c b/drivers/mmc/host/omap.c
+index 973e6ab14..765062140 100644
+--- a/drivers/mmc/host/omap.c
++++ b/drivers/mmc/host/omap.c
+@@ -695,6 +695,8 @@ mmc_omap_xfer_data(struct mmc_omap_host *host, int write)
+ 		__raw_readsw(host->virt_base + OMAP_MMC_REG(host, DATA),
+ 			     buffer, nwords);
+ 	}
++
++	sg_miter_stop(sgm);
+ }
+ 
+ #ifdef CONFIG_MMC_DEBUG

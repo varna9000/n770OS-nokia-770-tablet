@@ -1,0 +1,20 @@
+#!/bin/sh
+# Sync Nokia 770 system clock over HTTP Date header when RTC is unset (< 2025).
+# Prevents HTTPS TLS "Privacy Error" in NetSurf after RAM-boot.
+
+YEAR=$(date +%Y 2>/dev/null || echo 1970)
+if [ "$1" != "--force" ] && [ "$YEAR" -ge 2025 ]; then
+  exit 0
+fi
+
+HDR=$(wget -q -S -T 5 --spider http://neverssl.com 2>&1 | grep -i "^ *Date:" | head -n 1 | tr -d '\r')
+if [ -z "$HDR" ]; then
+  HDR=$(wget -q -S -T 5 --spider http://example.com 2>&1 | grep -i "^ *Date:" | head -n 1 | tr -d '\r')
+fi
+
+if [ -n "$HDR" ]; then
+  DT=$(echo "$HDR" | awk '{print $3, $4, $5, $6}')
+  if [ -n "$DT" ]; then
+    date -u -D "%d %b %Y %H:%M:%S" -s "$DT" >/dev/null 2>&1 || true
+  fi
+fi

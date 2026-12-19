@@ -1,0 +1,31 @@
+diff --git a/arch/arm/mach-omap1/usb.c b/arch/arm/mach-omap1/usb.c
+index 08d42abc4..22009033f 100644
+--- a/arch/arm/mach-omap1/usb.c
++++ b/arch/arm/mach-omap1/usb.c
+@@ -73,7 +73,7 @@ omap_otg_init(struct omap_usb_config *config)
+ 
+ 	syscon = config->hmc_mode;
+ 	syscon |= USBX_SYNCHRO | (4 << 16) /* B_ASE0_BRST */;
+-#ifdef	CONFIG_USB_OTG
++#if defined(CONFIG_USB_OTG) || IS_ENABLED(CONFIG_OMAP_OTG)
+ 	if (config->otg)
+ 		syscon |= OTG_EN;
+ #endif
+@@ -135,7 +135,7 @@ omap_otg_init(struct omap_usb_config *config)
+ 	}
+ #endif
+ 
+-#ifdef	CONFIG_USB_OTG
++#if defined(CONFIG_USB_OTG) || IS_ENABLED(CONFIG_OMAP_OTG)
+ 	if (config->otg) {
+ 		struct platform_device *otg_device = config->otg_device;
+ 		int status;
+@@ -236,7 +236,7 @@ static inline void ohci_device_init(struct omap_usb_config *pdata)
+ 	pdata->ocpi_enable = &ocpi_enable;
+ }
+ 
+-#if	defined(CONFIG_USB_OTG) && defined(CONFIG_ARCH_OMAP_OTG)
++#if (defined(CONFIG_USB_OTG) || IS_ENABLED(CONFIG_OMAP_OTG)) && defined(CONFIG_ARCH_OMAP_OTG)
+ 
+ static struct resource otg_resources[] = {
+ 	/* order is significant! */

@@ -1,0 +1,20 @@
+# Uncompressed rootfs image (128 MiB exceeds GitHub's 100 MiB single-file limit).
+# The repo tracks dist/rootfs.ext4.gz (18 MiB), which scripts/flash-sd.sh decompresses automatically.
+dist/rootfs.ext4
+dist/rootfs.tar
+dist/netsurf-live.tar.gz
+dist/micropython
+dist/netsurf-fb
+dist/*.bak
+
+# Nested upstream 0xFFFF clone (our patch is in patches/0xFFFF-nokia770-nolo-0.9.14.patch
+# and the prebuilt macOS arm64 binary is in dist/0xFFFF).
+tools/0xFFFF/
+
+# Build / editor / OS artifacts
+*.o
+*.pyc
+__pycache__/
+.DS_Store
+*.swp
+*~

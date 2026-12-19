@@ -1,0 +1,43 @@
+--- /workspace/buildroot/output/build/netsurf-3.10/netsurf/frontends/framebuffer/gui.c.orig	2026-12-19 10:44:52.979719008 +0000
++++ /workspace/buildroot/output/build/netsurf-3.10/netsurf/frontends/framebuffer/gui.c	2026-12-19 10:44:52.987719008 +0000
+@@ -927,14 +927,18 @@
+ 
+ 		case NSFB_KEY_UP:
+ 			if (browser_window_key_press(gw->bw,
+-					NS_KEY_UP) == false)
+-				widget_scroll_y(gw, -100, false);
++					NS_KEY_UP) == false) {
++				int step = (fbtk_get_height(gw->browser) * 4) / 5;
++				widget_scroll_y(gw, step > 100 ? -step : -100, false);
++			}
+ 			break;
+ 
+ 		case NSFB_KEY_DOWN:
+ 			if (browser_window_key_press(gw->bw,
+-					NS_KEY_DOWN) == false)
+-				widget_scroll_y(gw, 100, false);
++					NS_KEY_DOWN) == false) {
++				int step = (fbtk_get_height(gw->browser) * 4) / 5;
++				widget_scroll_y(gw, step > 100 ? step : 100, false);
++			}
+ 			break;
+ 
+ 		case NSFB_KEY_MINUS:
+@@ -1176,6 +1180,17 @@
+ 		nsurl_unref(url);
+ 	}
+ 
++	/* Return focus to page so Nokia 770 D-pad arrows scroll immediately */
++	{
++		struct gui_window *g;
++		for (g = window_list; g != NULL; g = g->next) {
++			if (g->bw == bw && g->browser != NULL) {
++				fbtk_set_focus(g->browser);
++				break;
++			}
++		}
++	}
++
+ 	return 0;
+ }
+ 

@@ -1,0 +1,26 @@
+#!/bin/sh
+# Load Nokia 770 TI BRF6150 Classic Bluetooth 1.2 kernel modules before bluetoothd
+
+case "$1" in
+  start)
+    echo "Loading Nokia 770 wireless (Wi-Fi + Bluetooth) modules..."
+    for mod in p54spi bluetooth rfcomm hid-generic hidp bnep uhid hci_h4p_n770; do
+      modprobe "$mod" 2>/dev/null || true
+    done
+    ;;
+  stop)
+    for mod in hci_h4p_n770 hidp bnep rfcomm bluetooth; do
+      rmmod "$mod" 2>/dev/null || true
+    done
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac
+
+exit 0

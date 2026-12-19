@@ -1,0 +1,33 @@
+diff --git a/arch/arm/mach-omap1/board-nokia770.c b/arch/arm/mach-omap1/board-nokia770.c
+index a5bf55548..c2da9ebee 100644
+--- a/arch/arm/mach-omap1/board-nokia770.c
++++ b/arch/arm/mach-omap1/board-nokia770.c
+@@ -133,10 +133,11 @@ static const struct property_entry nokia770_ads7846_props[] = {
+ 	PROPERTY_ENTRY_STRING("compatible", "ti,ads7846"),
+ 	PROPERTY_ENTRY_U32("touchscreen-size-x", 4096),
+ 	PROPERTY_ENTRY_U32("touchscreen-size-y", 4096),
+-	PROPERTY_ENTRY_U32("touchscreen-max-pressure", 256),
++	PROPERTY_ENTRY_U32("touchscreen-max-pressure", 1024),
+ 	PROPERTY_ENTRY_U32("touchscreen-average-samples", 10),
+ 	PROPERTY_ENTRY_U16("ti,x-plate-ohms", 180),
+-	PROPERTY_ENTRY_U16("ti,debounce-tol", 3),
++	PROPERTY_ENTRY_U16("ti,settle-delay-usec", 150),
++	PROPERTY_ENTRY_U16("ti,debounce-tol", 100),
+ 	PROPERTY_ENTRY_U16("ti,debounce-rep", 1),
+ 	PROPERTY_ENTRY_GPIO("pendown-gpios", &nokia770_gpiochip1_node,
+ 			    ADS7846_PENDOWN_GPIO, GPIO_ACTIVE_LOW),
+@@ -323,10 +324,12 @@ static void __init omap_nokia770_init(void)
+ 
+ 	gpiod_add_lookup_table(&nokia770_irq_gpio_table);
+ 	d = gpiod_get(NULL, "ads7846_irq", GPIOD_IN);
+-	if (IS_ERR(d))
++	if (IS_ERR(d)) {
+ 		pr_err("Unable to get ADS7846 IRQ GPIO descriptor\n");
+-	else
++	} else {
+ 		nokia770_spi_board_info[1].irq = gpiod_to_irq(d);
++		gpiod_put(d);
++	}
+ 
+ 	spi_register_board_info(nokia770_spi_board_info,
+ 				ARRAY_SIZE(nokia770_spi_board_info));

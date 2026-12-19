@@ -1,0 +1,83 @@
+#!/bin/sh
+# Launch NetSurf 3.10 Framebuffer browser on Nokia 770 (800x480 RGB565)
+# Stops the LVGL shell while browsing and restores it on exit.
+
+DEFAULT_URL="file:///usr/share/netsurf/welcome.html"
+if [ -n "$1" ]; then
+  URL="$1"
+elif [ -s /root/.netsurf/homepage ]; then
+  URL="$(head -n 1 /root/.netsurf/homepage | tr -d '\r\n')"
+  [ -z "$URL" ] && URL="$DEFAULT_URL"
+else
+  URL="$DEFAULT_URL"
+fi
+
+# Keep cursor hidden without wiping /dev/tty1 so the LVGL "Launching NetSurf..." splash stays visible while NetSurf initializes!
+if [ -w /sys/class/graphics/fbcon/cursor_blink ]; then
+  echo 0 > /sys/class/graphics/fbcon/cursor_blink
+fi
+printf '\033[?25l' > /dev/tty1 2>/dev/null || true
+printf '\033[2J\033[H\033[?25l' > /dev/tty2 2>/dev/null || true
+
+# Release /dev/fb0 and EVIOCGRAB on keypad quickly without blind 1s pause
+killall netsurf-fb 2>/dev/null || true
+i=0
+while pidof micropython >/dev/null 2>&1; do
+  if [ "$i" -ge 10 ]; then
+    killall micropython 2>/dev/null || true
+    break
+  fi
+  i=$((i + 1))
+  usleep 50000 2>/dev/null || sleep 1
+done
+
+export SDL_VIDEODRIVER=fbcon
+export SDL_FBDEV=/dev/fb0
+export SDL_NOMOUSE=0
+export SDL_MOUSEDRV=TSLIB
+export SDL_MOUSEDEV=/dev/input/event1
+export TSLIB_TSDEVICE=/dev/input/event1
+export TSLIB_CALIBFILE=/etc/pointercal
+export TSLIB_CONFFILE=/etc/ts.conf
+export TSLIB_PLUGINDIR=/usr/lib/ts
+export TSLIB_FBDEVICE=/dev/fb0
+export NETSURFRES=/usr/share/netsurf:/usr/share/fonts/dejavu
+export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+export HOME=/root
+
+# Sync system clock if unset so HTTPS certificates validate cleanly
+/usr/bin/n770-timesync >/dev/null 2>&1 &
+
+mkdir -p /root/.netsurf
+if [ ! -f /root/.netsurf/Choices ]; then
+  cat <<'EOF' > /root/.netsurf/Choices
+ca_bundle:/etc/ssl/certs/ca-certificates.crt
+window_width:800
+window_height:480
+fb_toolbar_size:44
+fb_toolbar_layout:bfrukm
+fb_osk:1
+enable_javascript:0
+animate_images:0
+max_fetchers:4
+max_fetchers_per_host:2
+max_cached_fetch_handles:4
+memory_cache_size:6291456
+fb_font_sans_serif:DejaVuSans.ttf
+fb_font_sans_serif_bold:DejaVuSans-Bold.ttf
+fb_font_sans_serif_italic:DejaVuSans-Oblique.ttf
+fb_font_sans_serif_italic_bold:DejaVuSans-BoldOblique.ttf
+fb_font_serif:DejaVuSerif.ttf
+fb_font_serif_bold:DejaVuSerif-Bold.ttf
+fb_font_monospace:DejaVuSansMono.ttf
+fb_font_monospace_bold:DejaVuSansMono-Bold.ttf
+EOF
+else
+  sed -i 's/^fb_toolbar_layout:bfrukmc$/fb_toolbar_layout:bfrukm/' /root/.netsurf/Choices
+fi
+
+/usr/bin/netsurf-fb -f sdl -w 800 -h 480 -b 16 "$URL"
+
+# Return immediately to n770OS without extra fork/killall overhead
+echo $$ > /var/run/lvgl-app.pid
+exec /usr/bin/micropython -X heapsize=6M /root/main.py </dev/null >>/var/log/lvgl-app.log 2>&1
