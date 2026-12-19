@@ -18,15 +18,15 @@ A custom, lightweight modern Linux OS stack built from scratch for the **2005 No
 
 ---
 
-## UI Previews
+## Screenshots (Real 800×480 Hardware Captures)
 
 | Home Launcher | Mastodon Client |
 |---|---|
 | ![Home Launcher](mockups/n770_real_home.png) | ![Mastodon Client](mockups/n770_real_mastodon.png) |
 
-| NetSurf Browser & Menu | iPhone US Keyboard |
+| NetSurf Browser & Menu | Terminal & iPhone US Keyboard |
 |---|---|
-| ![NetSurf Browser](mockups/n770_real_browser.png) | ![iPhone US Keyboard](mockups/n770_kbd_iphone_abc.png) |
+| ![NetSurf Browser](mockups/n770_real_browser.png) | ![Terminal and Keyboard](mockups/n770_real_terminal_kbd.png) |
 
 ---
 
