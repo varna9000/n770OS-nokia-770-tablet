@@ -22,7 +22,7 @@ A custom, lightweight modern Linux OS stack built from scratch for the **2005 No
 
 | Home Launcher | Mastodon Client |
 |---|---|
-| ![Home Launcher](mockups/n770_real_home.png) | ![Mastodon Timeline](mockups/n770_mastodon_timeline.png) |
+| ![Home Launcher](mockups/n770_real_home.png) | ![Mastodon Client](mockups/n770_real_mastodon.png) |
 
 | NetSurf Browser & Menu | iPhone US Keyboard |
 |---|---|
