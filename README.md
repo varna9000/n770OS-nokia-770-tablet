@@ -1,6 +1,6 @@
 # n770OS — Modern Linux 6.12 + LVGL 9 Firmware for the Nokia 770
 
-A custom, lightweight modern Linux OS stack built from scratch for the **2005 Nokia 770 Internet Tablet (`SU-18`)** — running **Linux 6.12.122 LTS**, **Buildroot (musl)**, **LVGL 9 MicroPython**, **NetSurf 3.10**, **BlueZ 5.79**, and a native **Mastodon client**, all comfortably inside **64 MB of RAM** and a **< 2 MiB kernel image**.
+A custom, lightweight modern Linux OS stack built from scratch for the **2005 Nokia 770 Internet Tablet (`SU-18`)** — running **Linux 6.12.122 LTS** at full **252 MHz**, **Buildroot (musl)**, **LVGL 9 MicroPython**, **ALSA Audio (Speaker + Headphones)**, a **standalone hardware-accelerated YouTube client**, **NetSurf 3.10**, **BlueZ 5.79**, and a native **Mastodon client**, all comfortably inside **64 MB of RAM** and a **< 2 MiB kernel image**.
 
 ---
 
@@ -11,7 +11,8 @@ A custom, lightweight modern Linux OS stack built from scratch for the **2005 No
 | Device | Nokia 770 Internet Tablet (`SU-18`, HW rev `1802`) |
 | SoC / CPU | TI OMAP 1710 — ARM926EJ-S @ 252 MHz (`ARMv5TE`, soft-float EABI) |
 | RAM | 64 MB |
-| Display | 800×480 16-bit RGB565 LCD + ADS7846 resistive touchscreen |
+| Display | 800×480 16-bit RGB565 LCD (Epson HWA742 w/ hardware YUV422 + 2× scaling) + ADS7846 touchscreen |
+| Audio | TI TLV320AIC23B stereo codec + TI TPA2010D1 differential mono speaker amp + 3.5 mm headphone jack |
 | Wireless | Conexant CX3110X 802.11b/g Wi-Fi (`p54spi`) + TI BRF6150 Classic Bluetooth 1.2 (`hci_h4p_n770`) |
 | Storage | Internal NAND (`kernel` 2 MiB slot via NOLO 0.9.14) + RS-MMC card (`ext4` rootfs) |
 | USB | OMAP UDC gadget (`g_ether` CDC Ethernet for SSH at `192.168.2.15`) |
@@ -20,25 +21,38 @@ A custom, lightweight modern Linux OS stack built from scratch for the **2005 No
 
 ## Screenshots (Real 800×480 Hardware Captures)
 
-| Home Launcher | Mastodon Client |
+| Home Launcher | Standalone YouTube Client |
 |---|---|
-| ![Home Launcher](mockups/n770_real_home.png) | ![Mastodon Client](mockups/n770_real_mastodon.png) |
+| ![Home Launcher](mockups/n770_real_home.png) | ![Standalone YouTube Client](mockups/n770_real_youtube.png) |
 
-| NetSurf Browser & Menu | Terminal & iPhone US Keyboard |
+| Mastodon Client | NetSurf Browser & Menu |
 |---|---|
-| ![NetSurf Browser](mockups/n770_real_browser.png) | ![Terminal and Keyboard](mockups/n770_real_terminal_kbd.png) |
+| ![Mastodon Client](mockups/n770_real_mastodon.png) | ![NetSurf Browser](mockups/n770_real_browser.png) |
+
+| Terminal & iPhone US Keyboard |
+|---|
+| ![Terminal and Keyboard](mockups/n770_real_terminal_kbd.png) |
 
 ---
 
 ## Highlights & Features
 
-- **Modern Linux 6.12.122 LTS Kernel (`dist/zImage`, `1.84 MB` < 2 MiB NAND limit):**
+- **Modern Linux 6.12.122 LTS Kernel (`dist/zImage`, `1.85 MB` < 2 MiB NAND limit):**
+  - Restores full stock **252 MHz OMAP1710 CPU / 126 MHz SDRAM** clocking (mainline Linux 6.12 downclocked to 216 MHz) and elevates OMAP1 cyclic audio sDMA priority (`patches/0009-omap1-nokia770-252mhz-and-audio-dma-prio.patch`).
+  - **Full ALSA Audio Stack (`patches/nokia770_audio.c`, `patches/0006`..`0008-*.patch`, `overlay/etc/init.d/S40audio`):**
+    - Releases OMAP1 MPUI/DSP reset so McBSP1/3 audio clocking works, fixes TLV320AIC23B bias power-up clocking, disables hardware treble-cutting de-emphasis, and caps ALSA DMA buffers strictly `< 64 KB` to eliminate OMAP1710 16-bit sDMA `CSAC` wrap XRUNs (`alsa_xruns=0`).
+    - Drives the built-in speaker (`TPA2010D1` via GPIO 58) with anti-phase differential mono (`ROUT − LOUT`, matching SU-18 schematic Page 9) for full loudness and clear vocals, automatically switching back to stereo + hardware headphone amp when 3.5 mm headphones (`GPIO 14`) are plugged in.
   - Custom OMAP1 McBSP SPI driver (`patches/spi-omap1-mcbsp.c`) + half-duplex ADS7846 touchscreen patch.
   - PIO RS-MMC fix (`patches/0001-mmc-omap-release-sg_miter-after-pio-xfer.patch`) for reliable RS-MMC rootfs I/O.
   - USB gadget PHY/OTG fixes (`omap_udc` + `g_ether` at `192.168.2.15`).
   - Retu/Tahvo battery monitor, charging status, LCD backlight, and sleep/wake driver (`patches/n770_charger.c`).
   - Ported TI BRF6150 Nokia H4+ Classic Bluetooth driver (`patches/hci_h4p_n770.c`) with BlueZ 5.79.
   - Standalone default boot via `CONFIG_CMDLINE_FORCE=y` (`root=/dev/mmcblk0p1 rootwait rw console=tty0 consoleblank=0 loglevel=4`) without touching NOLO, config, initfs, or stock Maemo.
+- **Standalone On-Device YouTube Client & Hardware-Accelerated Player (`overlay/root/n770_youtube.py`, `n770_yt_api.py`, `tools/n770_ytparse.c`, `tools/n770_ytplay.c`):**
+  - Direct on-device YouTube InnerTube search and stream resolution (no proxy, no API key), preset topic chips, recent watch history, batch 128×72 RGB565 thumbnails, and `144p` / `240p` / `Audio` quality selector (`144p` plays smoothly in real time on 252 MHz ARM9).
+  - **Epson HWA742 Hardware Video Acceleration:** Renders directly via `OMAPFB_COLOR_YUV422 | OMAPFB_FORMAT_FLAG_DOUBLE` for zero-CPU hardware BT.601 YUV→RGB565 conversion and smooth hardware 2×2 interpolated scaling (`144p` scales to **`800×448` full-width 16:9** in `HW-Full`; `Fullscreen` bezel key cycles `HW-Full → HW-Fill → HW-2x → SW-1x`).
+  - **4-Thread Decoupled Playback & Buffering:** `SCHED_FIFO` ALSA DMA consumer, 1.5 MB (~8.9 s) PCM audio ring buffer, 512 KB / 384-packet compressed H.264 network prefetch queue, synchronized A/V startup pre-buffering, adaptive thread priorities, and ARM-optimized OpenSSL ChaCha20-Poly1305 TLS priority (`overlay/etc/ssl/openssl.cnf`).
+  - Full hardware bezel + touch OSD controls (`OK` play/pause, `Left/Right` ±10 s seek, `Zoom +/-` live volume, `Fullscreen` scale mode, `Back/Home` return to YouTube).
 - **`n770OS` LVGL 9 Desktop Shell (`overlay/root/`):**
   - Pre-compiled MicroPython `.mpy` modules (`-X heapsize=6M`) with JetBrains Mono Nerd Font icons.
   - Home launcher, top status bar (clock, Wi-Fi, Bluetooth, battery/charging), and context-aware hardware bezel buttons (`D-pad`, `Back`, `Menu`, `Home`, `Zoom +/-`, `Power` sleep/wake & long-press poweroff).
@@ -185,33 +199,36 @@ ssh root@192.168.2.15   # default password: nokia770
 .
 ├── Dockerfile                              # Ubuntu 24.04 (linux/arm64) cross-compilation container
 ├── dist/
-│   ├── zImage                              # Prebuilt Linux 6.12.122 LTS kernel (1.84 MB < 2 MiB)
-│   ├── rootfs.ext4.gz                      # Prebuilt 128 MB ext4 rootfs compressed with gzip (18 MB)
+│   ├── zImage                              # Prebuilt Linux 6.12.122 LTS kernel (1.85 MB < 2 MiB, 252 MHz)
+│   ├── rootfs.ext4.gz                      # Prebuilt 128 MB ext4 rootfs compressed with gzip (22 MB)
 │   ├── 0xFFFF                              # Prebuilt macOS arm64 flasher with NOLO 0.9.14 patch
 │   └── SHA256SUMS                          # Checksums for zImage, rootfs.ext4.gz, and rootfs.ext4
 ├── configs/
 │   ├── n770_linux_6.12.config              # Full Linux 6.12.122 kernel .config
 │   ├── n770_kernel.fragment                # Kernel config fragment
-│   └── n770_buildroot_defconfig            # Buildroot musl + LVGL + NetSurf + BlueZ defconfig
+│   └── n770_buildroot_defconfig            # Buildroot musl + LVGL + FFmpeg + ALSA + NetSurf + BlueZ defconfig
 ├── patches/
-│   ├── 0001..0005-*.patch                  # Linux 6.12 kernel patches (OMAP MMC, USB UDC/OTG, ADS7846)
+│   ├── 0001..0009-*.patch                  # Linux 6.12 patches (OMAP MMC, USB, ADS7846, McBSP/Audio, 252 MHz)
 │   ├── spi-omap1-mcbsp.c                   # OMAP1 McBSP SPI controller driver
+│   ├── nokia770_audio.c                    # OMAP1710 + TLV320AIC23B + TPA2010D1 ALSA ASoC machine driver
 │   ├── n770_charger.c                      # Retu/Tahvo battery, charger & backlight driver
 │   ├── hci_h4p_n770.{c,h}                  # TI BRF6150 Nokia H4+ Bluetooth driver
 │   ├── 0xFFFF-nokia770-nolo-0.9.14.patch   # Nokia 770 NOLO 0.9.14 flash fix for 0xFFFF v0.10
 │   └── netsurf/                            # NetSurf 3.10 fbtk UI, OSK, toolbar, menu & hw-key sources
 ├── overlay/
-│   ├── root/                               # n770OS MicroPython UI (launcher, Mastodon, Wi-Fi, BT, OSK)
-│   ├── usr/bin/                            # Launcher scripts (n770-netsurf, n770-timesync) & n770-imgfetch
-│   ├── etc/                                # Init scripts (S39bluetooth-hw, S99app), tslib, network, BT
+│   ├── root/                               # n770OS MicroPython UI (launcher, YouTube, Mastodon, Wi-Fi, BT, OSK)
+│   ├── usr/bin/                            # Launchers & native C binaries (n770-ytplay, n770-ytparse, n770-imgfetch)
+│   ├── etc/                                # Init scripts (S39bluetooth-hw, S40audio, S99app), OpenSSL ChaCha20, tslib
 │   └── lib/firmware/                       # Proprietary Wi-Fi & BT firmware blobs (see notice above)
 ├── tools/
-│   └── n770_imgfetch.c                     # Lightweight C RGB565 image fetcher/downscaler for Mastodon
+│   ├── n770_ytplay.c                       # 4-thread FFmpeg + ALSA + Epson HWA742 hardware-accelerated player
+│   ├── n770_ytparse.c                      # Fast streaming YouTube InnerTube JSON parser
+│   └── n770_imgfetch.c                     # Lightweight C RGB565 image fetcher/downscaler for Mastodon & YouTube
 ├── scripts/
 │   └── flash-sd.sh                         # macOS RS-MMC flasher with auto-gunzip + SHA256 verify
 ├── ramboot.sh                              # Safe non-destructive USB RAM-boot helper via NOLO + 0xFFFF
 ├── share_internet.sh                       # Optional macOS USB Ethernet internet sharing helper
-└── mockups/                                # UI design mockups & HTML previews
+└── mockups/                                # Real 800x480 hardware framebuffer captures & UI previews
 ```
 
 ---
@@ -225,10 +242,10 @@ docker build -t n770-builder .
 docker run -d --name n770-builder -v n770_build:/workspace n770-builder
 ```
 
-- **Kernel (`zImage`):** Linux 6.12.122 LTS with `patches/0001..0005-*.patch`, `spi-omap1-mcbsp.c`, `n770_charger.c`, `hci_h4p_n770.{c,h}`, and `configs/n770_linux_6.12.config` (must stay strictly `< 2,097,152` bytes).
+- **Kernel (`zImage`):** Linux 6.12.122 LTS with `patches/0001..0009-*.patch`, `spi-omap1-mcbsp.c`, `nokia770_audio.c`, `n770_charger.c`, `hci_h4p_n770.{c,h}`, and `configs/n770_linux_6.12.config` (must stay strictly `< 2,097,152` bytes).
 - **Rootfs (`rootfs.ext4`):** Buildroot (`configs/n770_buildroot_defconfig`) with `overlay/` and pre-compiled MicroPython `.mpy` modules (`mpy-cross`; remove `/root/n770_*.py` in target so `.mpy` bytecode is loaded).
 - **NetSurf 3.10:** Copy `patches/netsurf/{gui.c,gui.h,fbtk.h}` and `patches/netsurf/{event.c,fbtk.c,osk.c,text.c,widget.h}` into NetSurf's `frontends/framebuffer/` and build `TARGET=framebuffer`.
-- **Image Fetcher:** Cross-compile `tools/n770_imgfetch.c` against Buildroot sysroot `libcurl`, `libjpeg`, and `libpng16`.
+- **Native C Helpers (`tools/`):** Cross-compile `n770_ytplay.c` against Buildroot sysroot FFmpeg + ALSA (`-O3 -mcpu=arm926ej-s -marm -lavformat -lavcodec -lavutil -lswresample -lasound -lpthread -lm`), `n770_ytparse.c`, and `n770_imgfetch.c` (`libcurl`, `libjpeg`, `libpng16`).
 
 ---
 
@@ -236,6 +253,7 @@ docker run -d --name n770-builder -v n770_build:/workspace n770-builder
 
 - [Linux Kernel](https://www.kernel.org/) (6.12 LTS OMAP1 support)
 - [Buildroot](https://buildroot.org/) & [musl libc](https://musl.libc.org/)
+- [FFmpeg](https://ffmpeg.org/) & [ALSA](https://www.alsa-project.org/)
 - [LVGL 9](https://lvgl.io/) & [lv_micropython](https://github.com/lvgl/lv_micropython)
 - [NetSurf Browser](https://www.netsurf-browser.org/)
 - [BlueZ](http://www.bluez.org/)

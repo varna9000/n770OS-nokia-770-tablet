@@ -1,0 +1,23 @@
+diff --git a/sound/soc/codecs/tlv320aic23.c b/sound/soc/codecs/tlv320aic23.c
+index c47aa4d41..4373fd16e 100644
+--- a/sound/soc/codecs/tlv320aic23.c
++++ b/sound/soc/codecs/tlv320aic23.c
+@@ -482,12 +482,15 @@ static int tlv320aic23_set_bias_level(struct snd_soc_component *component,
+ 
+ 	switch (level) {
+ 	case SND_SOC_BIAS_ON:
+-		/* vref/mid, osc on, dac unmute */
+-		reg &= ~(TLV320AIC23_DEVICE_PWR_OFF | TLV320AIC23_OSC_OFF | \
+-			TLV320AIC23_DAC_OFF);
++		/* vref/mid, osc on, clk on, dac unmute */
++		reg &= ~(TLV320AIC23_DEVICE_PWR_OFF | TLV320AIC23_CLK_OFF |
++			TLV320AIC23_OSC_OFF | TLV320AIC23_DAC_OFF);
+ 		snd_soc_component_write(component, TLV320AIC23_PWR, reg);
+ 		break;
+ 	case SND_SOC_BIAS_PREPARE:
++		reg &= ~(TLV320AIC23_DEVICE_PWR_OFF | TLV320AIC23_CLK_OFF |
++			TLV320AIC23_OSC_OFF);
++		snd_soc_component_write(component, TLV320AIC23_PWR, reg);
+ 		break;
+ 	case SND_SOC_BIAS_STANDBY:
+ 		/* everything off except vref/vmid, */

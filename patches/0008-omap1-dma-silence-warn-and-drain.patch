@@ -1,0 +1,38 @@
+diff --git a/arch/arm/mach-omap1/omap-dma.c b/arch/arm/mach-omap1/omap-dma.c
+--- a/arch/arm/mach-omap1/omap-dma.c
++++ b/arch/arm/mach-omap1/omap-dma.c
+@@ -361,7 +361,7 @@ int omap_request_dma(int dev_id, const char *dev_name,
+ 	unsigned long flags;
+ 	struct omap_dma_lch *chan;
+ 
+-	WARN(strcmp(dev_name, "DMA engine"), "Using deprecated platform DMA API - please update to DMA engine");
++	WARN_ONCE(strcmp(dev_name, "DMA engine"), "Using deprecated platform DMA API - please update to DMA engine");
+ 
+ 	spin_lock_irqsave(&dma_chan_lock, flags);
+ 	for (ch = 0; ch < dma_chan_count; ch++) {
+diff --git a/drivers/dma/ti/omap-dma.c b/drivers/dma/ti/omap-dma.c
+--- a/drivers/dma/ti/omap-dma.c
++++ b/drivers/dma/ti/omap-dma.c
+@@ -466,6 +466,10 @@ static void omap_dma_drain_chan(struct omap_chan *c)
+ 	int i;
+ 	u32 val;
+ 
++	/* On OMAP16xx/1710 BIT(10) is CCR_OMAP31_DISABLE (always 1), not WR_ACTIVE */
++	if (dma_omap1())
++		return;
++
+ 	/* Wait for sDMA FIFO to drain */
+ 	for (i = 0; ; i++) {
+ 		val = omap_dma_chan_read(c, CCR);
+diff --git a/sound/soc/ti/omap-mcbsp.c b/sound/soc/ti/omap-mcbsp.c
+--- a/sound/soc/ti/omap-mcbsp.c
++++ b/sound/soc/ti/omap-mcbsp.c
+@@ -644,7 +644,7 @@ static int omap_mcbsp_init(struct platform_device *pdev)
+ 	 * Use the combined IRQ if available since it gives better debugging
+ 	 * possibilities.
+ 	 */
+-	mcbsp->irq = platform_get_irq_byname(pdev, "common");
++	mcbsp->irq = platform_get_irq_byname_optional(pdev, "common");
+ 	if (mcbsp->irq == -ENXIO) {
+ 		mcbsp->tx_irq = platform_get_irq_byname(pdev, "tx");
+ 

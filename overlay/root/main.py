@@ -261,6 +261,7 @@ class Nokia770OS:
 
         # Lazy-loaded native apps
         self.mastodon = None
+        self.youtube = None
         self.bt_op_start = 0
         self.bt_spin_i = 0
         self.bt_last_poll = 0
@@ -315,7 +316,16 @@ class Nokia770OS:
         self._build_quick_menu()
         self._build_pw_modal()
 
-        self.switch_view("home")
+        resume_view = "home"
+        try:
+            with open("/tmp/n770_resume_view", "r") as f:
+                rv = f.read().strip()
+            os.remove("/tmp/n770_resume_view")
+            if rv in ("youtube", "mastodon", "wifi", "bluetooth", "system", "terminal"):
+                resume_view = rv
+        except OSError:
+            pass
+        self.switch_view(resume_view)
         self.refresh_status()
 
     # -------------------- STYLES --------------------
@@ -449,6 +459,8 @@ class Nokia770OS:
             txt = "[Up/Dn] Select  [OK] Connect  [Menu] Menu  [Back] Back  [Home] Home"
         elif self.active_view == "mastodon" and self.mastodon is not None:
             txt = self.mastodon.get_footer_hint()
+        elif self.active_view == "youtube" and self.youtube is not None:
+            txt = self.youtube.get_footer_hint()
         else:
             txt = "[Zoom] Bright  [OK] Refresh  [Menu] Menu  [Back] Back  [Home] Home"
         self.lbl_footer.set_text(txt)
@@ -466,6 +478,7 @@ class Nokia770OS:
         self.view_home = v
 
         tiles_def = [
+            ("youtube",  "YT", "YouTube", "Video · ALSA Audio", 0xEF4444),
             ("mastodon", "M", "Mastodon", "Fediverse · Photos", 0x6364FF),
             ("netsurf",  ICO_WEB if (self.has_big_icons or self.has_nf) else "NET", "NetSurf", "Web Browser", COL_TEXT),
             ("terminal", ICO_TERM if (self.has_big_icons or self.has_nf) else ">_", "Terminal", "ash · JetBrains NF", COL_TEXT),
@@ -479,11 +492,11 @@ class Nokia770OS:
         self.home_subs = {}
         self.home_icons = {}
 
-        # Balanced 4 + 3 two-row launcher grid centered in 800x404
+        # Balanced 4 + 4 two-row launcher grid centered in 800x404
         tw, th = 176, 166
         gx, gy = 16, 18
         x0_top = (800 - (4 * tw + 3 * gx)) // 2
-        x0_bot = (800 - (3 * tw + 2 * gx)) // 2
+        x0_bot = x0_top
         y0 = (404 - (2 * th + gy)) // 2
 
         for idx, (tid, ico, title, sub, icol) in enumerate(tiles_def):
@@ -502,7 +515,33 @@ class Nokia770OS:
             card.add_style(self.st_card_pr, lv.STATE.PRESSED)
             card.remove_flag(lv.obj.FLAG.SCROLLABLE)
 
-            if tid == "mastodon":
+            if tid == "youtube":
+                badge = lv.obj(card)
+                badge.set_size(68, 48)
+                badge.set_style_bg_color(lv.color_hex(0xEF4444), 0)
+                badge.set_style_bg_opa(lv.OPA.COVER, 0)
+                badge.set_style_radius(13, 0)
+                badge.set_style_border_color(lv.color_hex(0xF87171), 0)
+                badge.set_style_border_width(2, 0)
+                badge.set_style_pad_all(0, 0)
+                badge.align(lv.ALIGN.TOP_MID, 0, 18)
+                badge.remove_flag(lv.obj.FLAG.SCROLLABLE)
+                badge.remove_flag(lv.obj.FLAG.CLICKABLE)
+
+                # Crisp geometric white play triangle centered inside 64x44 inner area
+                for step in range(5):
+                    bar = lv.obj(badge)
+                    bar.set_size(4, 22 - step * 4)
+                    bar.set_pos(24 + step * 4, 11 + step * 2)
+                    bar.set_style_bg_color(lv.color_hex(0xFFFFFF), 0)
+                    bar.set_style_bg_opa(lv.OPA.COVER, 0)
+                    bar.set_style_radius(1, 0)
+                    bar.set_style_border_width(0, 0)
+                    bar.set_style_pad_all(0, 0)
+                    bar.remove_flag(lv.obj.FLAG.SCROLLABLE)
+                    bar.remove_flag(lv.obj.FLAG.CLICKABLE)
+                li = badge
+            elif tid == "mastodon":
                 badge = lv.obj(card)
                 badge.set_size(60, 60)
                 badge.set_style_bg_color(lv.color_hex(0x6364FF), 0)
@@ -1916,9 +1955,14 @@ class Nokia770OS:
         prev = self.active_view
         if prev == "mastodon" and name != "mastodon" and self.mastodon is not None:
             self.mastodon.on_hide()
+        if prev == "youtube" and name != "youtube" and self.youtube is not None:
+            self.youtube.on_hide()
         if name == "mastodon" and self.mastodon is None:
             import n770_mastodon
             self.mastodon = n770_mastodon.MastodonApp(self)
+        if name == "youtube" and self.youtube is None:
+            import n770_youtube
+            self.youtube = n770_youtube.YouTubeApp(self)
         if name == "home":
             self.view_stack = []
         elif push_history and prev and prev != name:
@@ -1936,6 +1980,8 @@ class Nokia770OS:
         }
         if self.mastodon is not None:
             views["mastodon"] = self.mastodon.root
+        if self.youtube is not None:
+            views["youtube"] = self.youtube.root
         for k, obj in views.items():
             if k == name:
                 obj.remove_flag(lv.obj.FLAG.HIDDEN)
@@ -1950,6 +1996,8 @@ class Nokia770OS:
             self.pty = hw.PtyShell(rows=rows, cols=cols)
         elif name == "mastodon" and self.mastodon is not None:
             self.mastodon.on_show()
+        elif name == "youtube" and self.youtube is not None:
+            self.youtube.on_show()
         elif name == "wifi":
             self.refresh_wifi_list()
             if not self.networks and wifi.has_wlan_iface() and wifi.is_enabled():
@@ -2131,11 +2179,13 @@ class Nokia770OS:
                 self.toggle_term_kb()
             elif self.active_view == "mastodon" and self.mastodon is not None:
                 self.mastodon._toggle_images()
+            elif self.active_view == "youtube" and self.youtube is not None:
+                self.youtube.handle_key(key)
             else:
                 self.switch_view("terminal")
             return
 
-        # Context 2: Home Launcher 4 + 3 grid
+        # Context 2: Home Launcher 4 + 4 grid
         if self.active_view == "home":
             n = len(self.home_tile_ids)
             if key == "LEFT":
@@ -2144,17 +2194,8 @@ class Nokia770OS:
             elif key == "RIGHT":
                 self.home_focus = (self.home_focus + 1) % n
                 self._update_home_focus()
-            elif key == "UP":
-                if self.home_focus >= 4:
-                    self.home_focus = self.home_focus - 4
-                else:
-                    self.home_focus = min(n - 1, 4 + min(self.home_focus, 2))
-                self._update_home_focus()
-            elif key == "DOWN":
-                if self.home_focus < 4:
-                    self.home_focus = min(n - 1, 4 + min(self.home_focus, 2))
-                else:
-                    self.home_focus = self.home_focus - 4
+            elif key in ("UP", "DOWN"):
+                self.home_focus = (self.home_focus ^ 4) % n
                 self._update_home_focus()
             elif key == "ENTER":
                 self._launch_home_tile(self.home_focus)
@@ -2167,6 +2208,11 @@ class Nokia770OS:
         # Context 2b: Mastodon Client
         if self.active_view == "mastodon" and self.mastodon is not None:
             if self.mastodon.handle_key(key):
+                return
+
+        # Context 2c: Standalone YouTube Client
+        if self.active_view == "youtube" and self.youtube is not None:
+            if self.youtube.handle_key(key):
                 return
 
         # Context 3: Terminal
@@ -2433,6 +2479,8 @@ class Nokia770OS:
             self._poll_bt_op(now)
             if self.mastodon is not None and self.active_view == "mastodon":
                 self.mastodon.tick(now)
+            if self.youtube is not None and self.active_view == "youtube":
+                self.youtube.tick(now)
 
             # 5. Periodic status refresh (every 3s)
             if time.ticks_diff(now, last_stat) >= 3000:

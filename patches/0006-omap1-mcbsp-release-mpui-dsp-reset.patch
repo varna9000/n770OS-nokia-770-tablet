@@ -1,0 +1,32 @@
+diff --git a/arch/arm/mach-omap1/mcbsp.c b/arch/arm/mach-omap1/mcbsp.c
+index 37863bdce..154e12fa4 100644
+--- a/arch/arm/mach-omap1/mcbsp.c
++++ b/arch/arm/mach-omap1/mcbsp.c
+@@ -23,6 +23,7 @@
+ #include "soc.h"
+ #include "irqs.h"
+ #include "iomap.h"
++#include <asm/mach-types.h>
+ 
+ #define DPS_RSTCT2_PER_EN	(1 << 0)
+ #define DSP_RSTCT2_WD_PER_EN	(1 << 1)
+@@ -50,6 +51,9 @@ static void omap1_mcbsp_request(unsigned int id)
+ 				 * DSP external peripheral reset
+ 				 * FIXME: This should be moved to dsp code
+ 				 */
++				/* Release MPUI / DSP peripheral bridge from reset (DSP_RST=1, keep DSP_EN=0) */
++				omap_writew(omap_readw(ARM_RSTCT1) | 0x0004, ARM_RSTCT1);
++
+ 				__raw_writew(__raw_readw(DSP_RSTCT2) | DPS_RSTCT2_PER_EN |
+ 						DSP_RSTCT2_WD_PER_EN, DSP_RSTCT2);
+ 			}
+@@ -305,6 +309,9 @@ static void omap_mcbsp_register_board_cfg(struct resource *res, int res_count,
+ 		struct platform_device *new_mcbsp;
+ 		int ret;
+ 
++		if (IS_ENABLED(CONFIG_SPI_OMAP1_MCBSP) && machine_is_nokia770() && i == 1)
++			continue;
++
+ 		new_mcbsp = platform_device_alloc("omap-mcbsp", i + 1);
+ 		if (!new_mcbsp)
+ 			continue;

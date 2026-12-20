@@ -1,0 +1,54 @@
+#!/bin/sh
+# Launch n770-ytplay standalone video/audio player on Nokia 770 (800x480 RGB565)
+# Stops LVGL shell while playing so n770-ytplay gets full CPU/RAM and /dev/fb0,
+# then returns straight back into the n770OS YouTube view.
+
+ARGS_FILE="${1:-/tmp/yt_play_args.env}"
+
+if [ -w /sys/class/graphics/fbcon/cursor_blink ]; then
+  echo 0 > /sys/class/graphics/fbcon/cursor_blink
+fi
+printf '\033[?25l' > /dev/tty1 2>/dev/null || true
+
+# Wait briefly for MicroPython LVGL shell to exit and release /dev/fb0 + evdev
+killall n770-ytplay 2>/dev/null || true
+i=0
+while pidof micropython >/dev/null 2>&1; do
+  if [ "$i" -ge 12 ]; then
+    killall micropython 2>/dev/null || true
+    break
+  fi
+  i=$((i + 1))
+  usleep 50000 2>/dev/null || sleep 1
+done
+
+# Ensure audio modules are loaded if not already
+if [ ! -e /dev/snd/pcmC0D0p ] && [ -x /etc/init.d/S40audio ]; then
+  /etc/init.d/S40audio start >/dev/null 2>&1 || true
+fi
+
+YT_VIDEO=""
+YT_AUDIO=""
+YT_TITLE=""
+YT_UA=""
+YT_AUDIO_ONLY=""
+
+if [ -f "$ARGS_FILE" ]; then
+  # shellcheck disable=SC1090
+  . "$ARGS_FILE"
+fi
+
+if [ "$YT_AUDIO_ONLY" = "1" ]; then
+  /usr/bin/n770-ytplay --audio-only --audio "$YT_AUDIO" --title "$YT_TITLE" --ua "$YT_UA" >/var/log/ytplay.log 2>&1
+elif [ -n "$YT_VIDEO" ] && [ -n "$YT_AUDIO" ] && [ "$YT_VIDEO" != "$YT_AUDIO" ]; then
+  /usr/bin/n770-ytplay --video "$YT_VIDEO" --audio "$YT_AUDIO" --title "$YT_TITLE" --ua "$YT_UA" >/var/log/ytplay.log 2>&1
+elif [ -n "$YT_VIDEO" ]; then
+  /usr/bin/n770-ytplay --video "$YT_VIDEO" --title "$YT_TITLE" --ua "$YT_UA" >/var/log/ytplay.log 2>&1
+elif [ -n "$YT_AUDIO" ]; then
+  /usr/bin/n770-ytplay --audio-only --audio "$YT_AUDIO" --title "$YT_TITLE" --ua "$YT_UA" >/var/log/ytplay.log 2>&1
+fi
+
+# Resume directly into the YouTube view
+echo "youtube" > /tmp/n770_resume_view
+echo $$ > /var/run/lvgl-app.pid
+exec /usr/bin/micropython -X heapsize=6M /root/main.py </dev/null >>/var/log/lvgl-app.log 2>&1

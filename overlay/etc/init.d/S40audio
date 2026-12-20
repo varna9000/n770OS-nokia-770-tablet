@@ -1,0 +1,36 @@
+#!/bin/sh
+# Load Nokia 770 ALSA SoC audio driver (OMAP1710 McBSP1/McBSP3 + TI TLV320AIC23B)
+
+case "$1" in
+  start)
+    echo "Loading Nokia 770 ALSA audio driver..."
+    for mod in snd-soc-omap-mcbsp snd-soc-tlv320aic23-i2c snd-soc-nokia770; do
+      modprobe "$mod" 2>/dev/null || true
+    done
+    # Set comfortable default volume (~80%) and unmute DAC + Output Mixer
+    if command -v amixer >/dev/null 2>&1 && [ -e /dev/snd/controlC0 ]; then
+      amixer -q cset name="Digital Playback Switch" on 2>/dev/null || true
+      amixer -q cset name="Output Mixer Playback Switch" on 2>/dev/null || true
+      amixer -q cset name="Playback De-emphasis" 0 2>/dev/null || true
+      amixer -q cset name="Digital Playback Volume" 123,123 2>/dev/null || true
+      amixer -q sset 'Speaker Mode' 'Auto' 2>/dev/null || true
+    fi
+    ;;
+  stop)
+    # Mute speaker output cleanly on shutdown without unloading DSP-domain modules
+    if command -v amixer >/dev/null 2>&1 && [ -e /dev/snd/controlC0 ]; then
+      amixer -q cset name="Digital Playback Switch" off 2>/dev/null || true
+      amixer -q sset 'Speaker Mode' 'Off' 2>/dev/null || true
+    fi
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac
+
+exit 0
