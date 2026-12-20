@@ -256,11 +256,24 @@ fbtk_warp_pointer(fbtk_widget_t *widget, int x, int y, bool relative)
 	if (cloc.y0 >= (root->y + root->height))
 		cloc.y0 = (root->y + root->height) - 1;
 
+	/* Never let a stale browser drag grab hijack touches inside the visible OSK */
+	if (root->u.root.grabbed != NULL && osk_is_visible() &&
+	    cloc.y0 >= (root->height - 228)) {
+		root->u.root.grabbed = NULL;
+	}
+
 	if (root->u.root.grabbed == NULL) {
+		moved = fbtk_get_widget_at(root, cloc.x0, cloc.y0);
+
+		/* Hide cursor before moving onto touch-only widgets (OSK, @K, @M, menu)
+		 * so the pointer never flickers over them for even a single frame. */
+		if (moved != NULL &&
+		    moved->callback[FBTK_CBT_POINTERENTER] == fbtk_hide_ptr) {
+			fbtk_hide_cursor_now(moved);
+		}
+
 		/* update the pointer cursor */
 		nsfb_cursor_loc_set(root->u.root.fb, &cloc);
-
-		moved = fbtk_get_widget_at(root, cloc.x0, cloc.y0);
 
 		x = fbtk_get_absx(moved);
 		y = fbtk_get_absy(moved);
@@ -308,6 +321,8 @@ fbtk_event(fbtk_widget_t *root, nsfb_event_t *event, int timeout)
 	/* ensure we have the root widget */
 	root = fbtk_get_root_widget(root);
 
+	osk_tick();
+
 	if (n770_poll_hw_keys(root)) {
 		return false;
 	}
@@ -321,15 +336,13 @@ fbtk_event(fbtk_widget_t *root, nsfb_event_t *event, int timeout)
 				return false;
 			}
 			if (timeout != 0) {
-				struct pollfd pfds[4];
-				int pi, pms = (timeout < 0 || timeout > 15) ? 15 : timeout;
-				for (pi = 0; pi < n770_ev_cnt; pi++) {
-					pfds[pi].fd = n770_ev_fds[pi];
-					pfds[pi].events = POLLIN;
-					pfds[pi].revents = 0;
-				}
-				poll(pfds, n770_ev_cnt, pms);
+				/* Use usleep (clock_nanosleep) — NEVER blocking poll(timeout>0) which hits
+				 * ~900ms OMAP1 32KHz timer slack stalls on Linux 6.12! */
+				int max_pms = osk_is_visible() ? 4 : 8;
+				int pms = (timeout < 0 || timeout > max_pms) ? max_pms : timeout;
+				usleep((useconds_t)(pms * 1000));
 				n770_poll_hw_keys(root);
+				osk_tick();
 			}
 			return false;
 		}

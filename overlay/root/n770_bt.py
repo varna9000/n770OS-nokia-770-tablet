@@ -1,11 +1,29 @@
 """
 Nokia 770 Classic Bluetooth (TI BRF6150 / BlueZ 5) helper module.
-Wraps bluetoothctl / hciconfig cleanly with non-blocking async scan support
-and graceful fallback when the BT driver / bluez daemon is not yet loaded.
+Bluetooth is OFF by default (no kernel modules, dbus-daemon, or bluetoothd at boot)
+and starts cleanly on demand when the user turns Bluetooth ON or starts a scan.
 """
 
 import os
-import time
+
+_BT_UP_CMD = (
+    "if [ ! -f /var/run/bluetoothd.pid ] || ! kill -0 \"$(cat /var/run/bluetoothd.pid)\" 2>/dev/null || [ -z \"$(ls /sys/class/bluetooth 2>/dev/null)\" ]; then "
+    "  /etc/init.d/S39bluetooth-hw start-bt >/dev/null 2>&1; "
+    "  DBUS_FORCE_START=1 /etc/init.d/S30dbus-daemon start >/dev/null 2>&1; "
+    "  BT_FORCE_START=1 /etc/init.d/S40bluetoothd start >/dev/null 2>&1; "
+    "fi; "
+    "i=0; while [ $i -lt 25 ]; do "
+    "  bluetoothctl show 2>/dev/null | grep -q 'Controller ' && break; "
+    "  usleep 200000 2>/dev/null || sleep 1; i=$((i+1)); "
+    "done; "
+    "bluetoothctl power on >/tmp/bt_pwr.out 2>&1"
+)
+
+_BT_DOWN_CMD = (
+    "bluetoothctl power off >/tmp/bt_pwr.out 2>&1 || true; "
+    "/etc/init.d/S40bluetoothd stop >/dev/null 2>&1 || true; "
+    "/etc/init.d/S30dbus-daemon stop >/dev/null 2>&1 || true"
+)
 
 
 def _run_cmd(cmd, out_path="/tmp/bt_cmd.out"):
@@ -37,21 +55,55 @@ def has_hci():
         return False
 
 
+def is_daemon_running():
+    """Fast zero-fork check whether bluetoothd is currently running."""
+    try:
+        with open("/var/run/bluetoothd.pid", "r") as f:
+            pid = f.read().strip()
+        if not pid:
+            return False
+        os.stat("/proc/" + pid)
+        return True
+    except OSError:
+        return False
+
+
+def has_bt_support():
+    """Return True if BlueZ + BRF6150 driver support is installed on the system."""
+    if not has_bluetoothctl():
+        return False
+    if has_hci():
+        return True
+    try:
+        os.stat("/etc/init.d/S39bluetooth-hw")
+        return True
+    except OSError:
+        return False
+
+
 def get_status():
     """Return dict: {'available': bool, 'powered': bool, 'connected_name': str, 'summary': str}."""
-    if not has_hci():
+    if not has_bluetoothctl():
+        return {
+            "available": False,
+            "powered": False,
+            "connected_name": "",
+            "summary": "BT: no bluez",
+        }
+    if not has_bt_support():
         return {
             "available": False,
             "powered": False,
             "connected_name": "",
             "summary": "BT: no hci0",
         }
-    if not has_bluetoothctl():
+    # Fast zero-fork path when BT is off by default (bluetoothd not running)
+    if not is_daemon_running() or not has_hci():
         return {
             "available": True,
             "powered": False,
             "connected_name": "",
-            "summary": "BT: no bluez",
+            "summary": "Off",
         }
     _rc, out = _run_cmd("bluetoothctl show", "/tmp/bt_show.out")
     powered = "Powered: yes" in out
@@ -79,10 +131,33 @@ def get_status():
     }
 
 
+def set_power_async(on):
+    """Non-blocking Bluetooth on/off toggle (loads/stops modules + dbus + bluetoothd)."""
+    if not has_bt_support():
+        return False
+    try:
+        os.remove("/tmp/bt_pwr.done")
+    except OSError:
+        pass
+    cmd = _BT_UP_CMD if on else _BT_DOWN_CMD
+    os.system("(%s; echo $? >/tmp/bt_pwr.done) >/dev/null 2>&1 &" % cmd)
+    return True
+
+
+def power_done():
+    try:
+        with open("/tmp/bt_pwr.done", "r") as f:
+            rc_s = f.read().strip()
+        os.remove("/tmp/bt_pwr.done")
+        return True, (rc_s == "0")
+    except OSError:
+        return False, False
+
+
 def set_power(on):
-    if not has_hci() or not has_bluetoothctl():
-        return False, "BRF6150 driver / BlueZ not loaded yet"
-    cmd = "bluetoothctl power %s" % ("on" if on else "off")
+    if not has_bt_support():
+        return False, "BRF6150 driver / BlueZ not installed"
+    cmd = _BT_UP_CMD if on else _BT_DOWN_CMD
     rc, out = _run_cmd(cmd, "/tmp/bt_pwr.out")
     if rc == 0:
         return True, "Bluetooth " + ("enabled" if on else "disabled")
@@ -90,13 +165,17 @@ def set_power(on):
 
 
 def start_scan_async(secs=8):
-    if not has_hci() or not has_bluetoothctl():
+    if not has_bt_support():
         return False
+    try:
+        os.remove("/tmp/bt_scan.done")
+    except OSError:
+        pass
     os.system(
-        "(bluetoothctl power on >/dev/null 2>&1; "
+        "(%s; "
         "bluetoothctl --timeout %d scan bredr >/tmp/bt_scan.out 2>&1; "
         "bluetoothctl devices >/tmp/bt_devs.out 2>&1; "
-        "echo DONE >/tmp/bt_scan.done) &" % secs
+        "echo DONE >/tmp/bt_scan.done) >/dev/null 2>&1 &" % (_BT_UP_CMD, secs)
     )
     return True
 
@@ -111,8 +190,8 @@ def scan_done():
 
 
 def list_devices():
-    """Return list of dicts: {'mac', 'name', 'paired', 'connected', 'trusted'}."""
-    if not has_hci() or not has_bluetoothctl():
+    """Return list of dicts: {'mac', 'name', 'paired', 'connected'}."""
+    if not is_daemon_running() or not has_hci() or not has_bluetoothctl():
         return []
     _rc, all_out = _run_cmd("bluetoothctl devices", "/tmp/bt_devs.out")
     _rc2, paired_out = _run_cmd("bluetoothctl devices Paired", "/tmp/bt_paired.out")
@@ -157,7 +236,7 @@ def list_devices():
 
 
 def connect_device_async(mac):
-    if not has_hci() or not has_bluetoothctl():
+    if not is_daemon_running() or not has_hci() or not has_bluetoothctl():
         return False
     try:
         os.remove("/tmp/bt_act.done")
@@ -167,20 +246,20 @@ def connect_device_async(mac):
         "(bluetoothctl --agent NoInputNoOutput pair %s >/tmp/bt_act.out 2>&1; "
         "bluetoothctl trust %s >>/tmp/bt_act.out 2>&1; "
         "bluetoothctl connect %s >>/tmp/bt_act.out 2>&1; "
-        "echo $? >/tmp/bt_act.done) &" % (mac, mac, mac)
+        "echo $? >/tmp/bt_act.done) >/dev/null 2>&1 &" % (mac, mac, mac)
     )
     return True
 
 
 def disconnect_device(mac):
-    if not has_hci() or not has_bluetoothctl():
-        return False, "No Bluetooth controller"
+    if not is_daemon_running() or not has_hci() or not has_bluetoothctl():
+        return False, "Bluetooth is off"
     rc, out = _run_cmd("bluetoothctl disconnect %s" % mac, "/tmp/bt_act.out")
     return rc == 0, ("Disconnected" if rc == 0 else out.strip()[:60])
 
 
 def forget_device(mac):
-    if not has_hci() or not has_bluetoothctl():
-        return False, "No Bluetooth controller"
+    if not is_daemon_running() or not has_hci() or not has_bluetoothctl():
+        return False, "Bluetooth is off"
     rc, out = _run_cmd("bluetoothctl remove %s" % mac, "/tmp/bt_act.out")
     return rc == 0, ("Removed " + mac if rc == 0 else out.strip()[:60])

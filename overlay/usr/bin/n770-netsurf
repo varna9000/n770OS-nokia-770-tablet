@@ -19,6 +19,12 @@ fi
 printf '\033[?25l' > /dev/tty1 2>/dev/null || true
 printf '\033[2J\033[H\033[?25l' > /dev/tty2 2>/dev/null || true
 
+# Recover VT lock if a previous netsurf-fb crashed or was SIGKILL'd while holding VT_LOCKSWITCH
+if [ "$(cat /sys/class/tty/tty0/active 2>/dev/null)" != "tty1" ]; then
+  /usr/bin/micropython -c "import ffi; l=ffi.open(None); o=l.func('i','open','si'); io=l.func('i','ioctl','iii'); c=l.func('i','close','i'); f=o('/dev/tty0',2); io(f,0x560C,1); c(f)" 2>/dev/null || true
+  chvt 1 2>/dev/null || true
+fi
+
 # Release /dev/fb0 and EVIOCGRAB on keypad quickly without blind 1s pause
 killall netsurf-fb 2>/dev/null || true
 i=0

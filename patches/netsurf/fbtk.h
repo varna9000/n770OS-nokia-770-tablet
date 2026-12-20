@@ -628,5 +628,13 @@ void map_osk(void);
 void hide_osk(void);
 void toggle_osk(void);
 bool osk_is_visible(void);
+void osk_tick(void);
+
+int fbtk_hide_ptr(fbtk_widget_t *widget, fbtk_callback_info *cbi);
+void fbtk_hide_cursor_now(fbtk_widget_t *widget);
+bool fbtk_is_cursor_hidden(void);
+void fbtk_set_cursor_hidden(bool hidden);
+void fbtk_reset_pointer_widget(fbtk_widget_t *widget);
+void fbtk_redraw_widget_now(fbtk_widget_t *widget);
 
 #endif

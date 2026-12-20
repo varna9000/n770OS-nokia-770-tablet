@@ -145,6 +145,9 @@ class MastodonApp:
         self._update_tab_styles()
         self._update_img_toggle_style()
         self._update_account_btn()
+        if self.subview == "login":
+            self._open_login_view()
+            return
         if not self.posts:
             # Show cached timeline immediately if available, then refresh in background
             ckey = "%s:%s" % (self.cfg["instance"], self.feed)
@@ -248,6 +251,16 @@ class MastodonApp:
             return True
         return False
 
+    def poll_login_server(self):
+        if self.subview != "login":
+            return
+        if self.cb_srv.sock is None:
+            self.cb_srv.start()
+        cb_res = self.cb_srv.poll()
+        if cb_res is not None:
+            mode, code = cb_res
+            self._on_callback_code(mode, code)
+
     def tick(self, now_ms):
         # 1. Poll active Mastodon REST curl job
         if self.active_job is not None:
@@ -265,11 +278,7 @@ class MastodonApp:
                 self._on_job_done(job, kind, extra)
 
         # 2. Poll local OAuth2 callback server when on Login view (zero-typing!)
-        if self.subview == "login":
-            cb_res = self.cb_srv.poll()
-            if cb_res is not None:
-                mode, code = cb_res
-                self._on_callback_code(mode, code)
+        self.poll_login_server()
 
         # 3. Poll async RGB565 image fetcher + progressively attach loaded images
         if time.ticks_diff(now_ms, self.last_img_poll_ms) >= 220:
@@ -951,6 +960,8 @@ class MastodonApp:
     def _show_subview(self, name, refresh_footer=True):
         if self.subview == "login" and name != "login":
             self.cb_srv.stop()
+        elif name == "login":
+            self.cb_srv.start()
         self.subview = name
         for k, obj in (("timeline", self.v_timeline), ("thread", self.v_thread), ("login", self.v_login)):
             if k == name:
@@ -1907,6 +1918,7 @@ class MastodonApp:
 
     # -------------------- LOGIN / QR OAUTH2 VIEW --------------------
     def _detect_callback_ip(self):
+        self.shell._read_bg_status()
         wip = self.shell.wifi_status_cache.get("ip", "-")
         if wip and wip != "-" and "." in wip:
             return wip, True
@@ -1919,9 +1931,12 @@ class MastodonApp:
         self.login_instance_draft = self.cfg.get("instance", api.DEFAULT_INSTANCE)
         self.login_code_draft = ""
         self.cb_ip, self.cb_is_wifi = self._detect_callback_ip()
-        self.cb_srv.start()
+        srv_ok = self.cb_srv.start()
         self._refresh_login_ui()
         self._show_subview("login")
+        if not srv_ok:
+            self.lbl_cb_stat.set_style_text_color(lv.color_hex(COL_RED), 0)
+            self.lbl_cb_stat.set_text("HTTP err: %s" % (self.cb_srv.last_error[:24] or "bind failed"))
         # Auto-generate real OAuth2 QR + 1-click callback URL immediately!
         self._start_qr_login(force=True)
 
@@ -2032,8 +2047,12 @@ class MastodonApp:
         cb_auth_url = api.build_oauth_url(inst, client_id, cb_uri) if cb_uri else ""
         oob_auth_url = api.build_oauth_url(inst, client_id, "urn:ietf:wg:oauth:2.0:oob")
         self.cb_srv.set_auth_target(inst, cb_auth_url or oob_auth_url)
-        self.lbl_cb_stat.set_style_text_color(lv.color_hex(COL_GREEN_HI), 0)
-        self.lbl_cb_stat.set_text("Ready: %s" % inst)
+        if self.cb_srv.sock is None and not self.cb_srv.start():
+            self.lbl_cb_stat.set_style_text_color(lv.color_hex(COL_RED), 0)
+            self.lbl_cb_stat.set_text("HTTP err: %s" % (self.cb_srv.last_error[:24] or "bind failed"))
+        else:
+            self.lbl_cb_stat.set_style_text_color(lv.color_hex(COL_GREEN_HI), 0)
+            self.lbl_cb_stat.set_text("Ready: %s" % inst)
 
     def _on_callback_code(self, mode, code):
         inst = api.clean_instance(self.login_instance_draft)

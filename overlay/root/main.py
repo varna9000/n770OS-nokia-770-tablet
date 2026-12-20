@@ -185,19 +185,29 @@ class Nokia770OS:
         # 1. Display (/dev/fb0 800x480 RGB565)
         self.disp = lv.linux_fbdev_create()
         lv.linux_fbdev_set_file(self.disp, "/dev/fb0")
+        self.disp_timer = self.disp.get_refr_timer()
 
         # 2. Input: ADS7846 resistive touch + hardware buttons (omap-keypad + retu-pwrbutton)
         devs = hw.find_input_devices()
         self.touch_dev = devs["touch"]
+        self.indev_timer = None
         try:
             self.indev = lv.evdev_create(lv.INDEV_TYPE.POINTER, self.touch_dev)
-            lv.evdev_set_calibration(self.indev, 3850, 3675, 250, 295)
+            lv.evdev_set_calibration(self.indev, 3720, 3675, 264, 295)
+            # 18px scroll threshold (~2mm at 225 PPI) prevents resistive-touch wobble from canceling taps
+            self.indev.set_scroll_limit(18)
+            self.indev_timer = self.indev.get_read_timer()
+            if self.indev_timer is not None:
+                self.indev_timer.set_period(8)
             self.touch_status = self.touch_dev + " (calibrated)"
         except Exception as e:
             self.indev = None
             self.touch_status = "error: %s" % e
 
         self.hw_buttons = hw.HwButtons(devs["keypads"])
+        self._lbl_cache = {}
+        self._col_cache = {}
+        self._mem_cache = (0, 64)
 
         # Fonts — scaled cleanly for Nokia 770's 225 PPI 800x480 screen (14 / 18 / 22 px + 56px icons)
         self.has_nf = hasattr(lv, "font_jbmono_nf_14")
@@ -212,6 +222,9 @@ class Nokia770OS:
         self.active_view = "home"
         self.view_stack = []
         self.home_focus = 0
+        self.settings_focus = 0
+        self.settings_subs = {}
+        self.settings_icons = {}
         self.tap_count = 0
         self.screen_off = False
         self.brightness_pct = read_backlight_pct()
@@ -253,11 +266,12 @@ class Nokia770OS:
         self.pw_focus = "pass"
         self.pw_manual = False
 
-        # Bluetooth state
+        # Bluetooth state (off by default at boot for faster startup & more free RAM)
         self.bt_devs = []
         self.bt_sel = 0
         self.bt_rows = []
         self.bt_op = None
+        self.bt_op_target = None
 
         # Lazy-loaded native apps
         self.mastodon = None
@@ -265,11 +279,12 @@ class Nokia770OS:
         self.bt_op_start = 0
         self.bt_spin_i = 0
         self.bt_last_poll = 0
+        bt_ok = bt.has_bt_support()
         self.bt_status_cache = {
-            "available": bt.has_hci(),
+            "available": bt_ok,
             "powered": False,
             "connected_name": "",
-            "summary": "BT: loading" if bt.has_hci() else "BT: no hci0",
+            "summary": "Off" if bt_ok else "BT: no bluez",
         }
 
         # Terminal state
@@ -309,6 +324,7 @@ class Nokia770OS:
         self._paint_topbar_and_home(read_mem_info(), read_battery_info())
         lv.refr_now(self.disp)
 
+        self._build_settings_view()
         self._build_wifi_view()
         self._build_bt_view()
         self._build_system_view()
@@ -321,7 +337,7 @@ class Nokia770OS:
             with open("/tmp/n770_resume_view", "r") as f:
                 rv = f.read().strip()
             os.remove("/tmp/n770_resume_view")
-            if rv in ("youtube", "mastodon", "wifi", "bluetooth", "system", "terminal"):
+            if rv in ("youtube", "mastodon", "settings", "wifi", "bluetooth", "system", "terminal"):
                 resume_view = rv
         except OSError:
             pass
@@ -451,6 +467,8 @@ class Nokia770OS:
             txt = "[Up/Dn] Select  [Lt/Rt] Adjust  [OK] Toggle  [Back/Menu] Close"
         elif self.active_view == "home":
             txt = "[D-Pad] Move  [OK] Open  [Menu] Quick Menu  [Zoom] Bright  [Pwr] Sleep"
+        elif self.active_view == "settings":
+            txt = "[D-Pad] Move  [OK] Open  [Menu] Quick Menu  [Back] Home"
         elif self.active_view == "terminal":
             txt = "[Up/Dn] Page  [Zoom] Font  [Full] KB  [Menu] Menu  [Back] Back"
         elif self.active_view == "wifi":
@@ -465,7 +483,7 @@ class Nokia770OS:
             txt = "[Zoom] Bright  [OK] Refresh  [Menu] Menu  [Back] Back  [Home] Home"
         self.lbl_footer.set_text(txt)
 
-    # -------------------- HOME LAUNCHER VIEW (3x2 GRID) --------------------
+    # -------------------- HOME LAUNCHER VIEW (3 + 2 GRID) --------------------
     def _build_home_view(self):
         v = lv.obj(self.scr)
         v.set_size(800, 404)
@@ -482,30 +500,27 @@ class Nokia770OS:
             ("mastodon", "M", "Mastodon", "Fediverse · Photos", 0x6364FF),
             ("netsurf",  ICO_WEB if (self.has_big_icons or self.has_nf) else "NET", "NetSurf", "Web Browser", COL_TEXT),
             ("terminal", ICO_TERM if (self.has_big_icons or self.has_nf) else ">_", "Terminal", "ash · JetBrains NF", COL_TEXT),
-            ("wifi",     ICO_WIFI if (self.has_big_icons or self.has_nf) else "WIFI", "Wi-Fi", "Scanning...", COL_TEXT),
-            ("bluetooth", ICO_BT if self.has_big_icons else "BT", "Bluetooth", "Classic BT 1.2", COL_ACCENT_HI),
-            ("system",   ICO_CHIP if (self.has_big_icons or self.has_nf) else "SYS", "System", "RAM · Power · Info", COL_TEXT),
-            ("power",    ICO_PWR if (self.has_big_icons or self.has_nf) else "PWR", "Power", "Sleep · Off · Reboot", COL_RED),
+            ("settings", ICO_GEAR if (self.has_big_icons or self.has_nf) else "SET", "Settings", "Wi-Fi · BT · System", COL_ACCENT_HI),
         ]
         self.home_tile_ids = [t[0] for t in tiles_def]
         self.home_tiles = []
         self.home_subs = {}
         self.home_icons = {}
 
-        # Balanced 4 + 4 two-row launcher grid centered in 800x404
-        tw, th = 176, 166
-        gx, gy = 16, 18
-        x0_top = (800 - (4 * tw + 3 * gx)) // 2
-        x0_bot = x0_top
+        # Spacious centered 3 + 2 launcher grid in 800x404
+        tw, th = 230, 166
+        gx, gy = 20, 18
+        x0_top = (800 - (3 * tw + 2 * gx)) // 2
+        x0_bot = (800 - (2 * tw + 1 * gx)) // 2
         y0 = (404 - (2 * th + gy)) // 2
 
         for idx, (tid, ico, title, sub, icol) in enumerate(tiles_def):
-            if idx < 4:
+            if idx < 3:
                 col = idx
                 row = 0
                 tx = x0_top + col * (tw + gx)
             else:
-                col = idx - 4
+                col = idx - 3
                 row = 1
                 tx = x0_bot + col * (tw + gx)
             card = lv.button(v)
@@ -624,10 +639,131 @@ class Nokia770OS:
         tid = self.home_tile_ids[idx]
         if tid == "netsurf":
             self._launch_netsurf()
-        elif tid == "power":
-            self.open_quick_menu(focus_idx=4)
         else:
             self.switch_view(tid)
+
+    # -------------------- SETTINGS VIEW (2x2 GRID: WI-FI, BT, SYSTEM, POWER) --------------------
+    def _build_settings_view(self):
+        v = lv.obj(self.scr)
+        v.set_size(800, 404)
+        v.set_pos(0, 42)
+        v.set_style_bg_color(lv.color_hex(COL_BG), 0)
+        v.set_style_bg_opa(lv.OPA.COVER, 0)
+        v.set_style_border_width(0, 0)
+        v.set_style_pad_all(0, 0)
+        v.remove_flag(lv.obj.FLAG.SCROLLABLE)
+        self.view_settings = v
+
+        hdr = lv.obj(v)
+        hdr.set_size(754, 34)
+        hdr.set_pos(23, 10)
+        hdr.set_style_bg_opa(lv.OPA.TRANSP, 0)
+        hdr.set_style_border_width(0, 0)
+        hdr.set_style_pad_all(0, 0)
+        hdr.remove_flag(lv.obj.FLAG.SCROLLABLE)
+
+        if self.has_big_icons:
+            sico = lv.label(hdr)
+            sico.set_style_text_font(self.f_icon_sm, 0)
+            sico.set_style_text_color(lv.color_hex(COL_ACCENT_HI), 0)
+            sico.set_text(ICO_GEAR)
+            sico.align(lv.ALIGN.LEFT_MID, 0, 0)
+            stitle = lv.label(hdr)
+            stitle.set_style_text_font(self.f_ui_lg, 0)
+            stitle.set_style_text_color(lv.color_hex(COL_TEXT), 0)
+            stitle.set_text("Settings")
+            stitle.align(lv.ALIGN.LEFT_MID, 30, 0)
+        else:
+            stitle = lv.label(hdr)
+            stitle.set_style_text_font(self.f_ui_lg, 0)
+            stitle.set_style_text_color(lv.color_hex(COL_TEXT), 0)
+            stitle.set_text("Settings")
+            stitle.align(lv.ALIGN.LEFT_MID, 0, 0)
+
+        btn_back = lv.button(hdr)
+        btn_back.set_size(96, 30)
+        btn_back.align(lv.ALIGN.RIGHT_MID, 0, 0)
+        btn_back.add_style(self.st_btn, 0)
+        btn_back.add_style(self.st_btn_pr, lv.STATE.PRESSED)
+        bl = lv.label(btn_back)
+        bl.set_style_text_font(self.f_ui_sm, 0)
+        bl.set_text("< Home")
+        bl.center()
+        btn_back.add_event_cb(lambda _e: self.switch_view("home"), lv.EVENT.CLICKED, None)
+
+        cards_def = [
+            ("wifi",      ICO_WIFI if (self.has_big_icons or self.has_nf) else "WIFI", "Wi-Fi", "Scanning...", COL_TEXT),
+            ("bluetooth", ICO_BT if self.has_big_icons else "BT", "Bluetooth", "Off", COL_MUTED),
+            ("system",    ICO_CHIP if (self.has_big_icons or self.has_nf) else "SYS", "System", "RAM · Power · Info", COL_TEXT),
+            ("power",     ICO_PWR if (self.has_big_icons or self.has_nf) else "PWR", "Power", "Sleep · Off · Reboot", COL_RED),
+        ]
+        self.settings_tile_ids = [c[0] for c in cards_def]
+        self.settings_tiles = []
+        self.settings_subs = {}
+        self.settings_icons = {}
+
+        tw, th = 368, 162
+        gx, gy = 18, 16
+        x0 = (800 - (2 * tw + gx)) // 2
+        y0 = 52
+
+        for idx, (cid, ico, title, sub, icol) in enumerate(cards_def):
+            col = idx % 2
+            row = idx // 2
+            card = lv.button(v)
+            card.set_size(tw, th)
+            card.set_pos(x0 + col * (tw + gx), y0 + row * (th + gy))
+            card.add_style(self.st_card, 0)
+            card.add_style(self.st_card_pr, lv.STATE.PRESSED)
+            card.remove_flag(lv.obj.FLAG.SCROLLABLE)
+
+            li = lv.label(card)
+            li.set_style_text_font(self.f_icon, 0)
+            li.set_style_text_color(lv.color_hex(icol), 0)
+            li.set_text(ico)
+            li.align(lv.ALIGN.TOP_MID, 0, 8)
+
+            lt = lv.label(card)
+            lt.set_style_text_font(self.f_ui_lg, 0)
+            lt.set_style_text_color(lv.color_hex(COL_TEXT), 0)
+            lt.set_text(title)
+            lt.align(lv.ALIGN.BOTTOM_MID, 0, -32)
+
+            ls = lv.label(card)
+            ls.set_style_text_font(self.f_ui_sm, 0)
+            ls.set_style_text_color(lv.color_hex(COL_MUTED), 0)
+            ls.set_text(sub)
+            ls.align(lv.ALIGN.BOTTOM_MID, 0, -4)
+
+            card.add_event_cb(lambda _e, i=idx: self._on_settings_tile_click(i), lv.EVENT.CLICKED, None)
+            self.settings_tiles.append(card)
+            self.settings_subs[cid] = ls
+            self.settings_icons[cid] = li
+
+        self._update_settings_focus()
+
+    def _update_settings_focus(self):
+        for i, card in enumerate(self.settings_tiles):
+            if i == self.settings_focus:
+                card.set_style_border_color(lv.color_hex(COL_FOCUS), 0)
+                card.set_style_border_width(2, 0)
+                card.set_style_bg_color(lv.color_hex(0x1E2C42), 0)
+            else:
+                card.set_style_border_color(lv.color_hex(COL_BORDER), 0)
+                card.set_style_border_width(2, 0)
+                card.set_style_bg_color(lv.color_hex(COL_CARD), 0)
+
+    def _on_settings_tile_click(self, idx):
+        self.settings_focus = idx
+        self._update_settings_focus()
+        self._launch_settings_tile(idx)
+
+    def _launch_settings_tile(self, idx):
+        cid = self.settings_tile_ids[idx]
+        if cid == "power":
+            self.open_quick_menu(focus_idx=4)
+        else:
+            self.switch_view(cid)
 
     # -------------------- SYSTEM & POWER VIEW --------------------
     def _build_system_view(self):
@@ -1199,7 +1335,7 @@ class Nokia770OS:
         self.bt_status_cache = bst
         self.lbl_bt_pwr.set_text("BT ON" if bst["powered"] else "BT OFF")
 
-        if not bst["available"] or not bt.has_bluetoothctl():
+        if not bst["available"]:
             self.lbl_bt_hdr.set_text("BT (%s)" % bst["summary"].replace("BT: ", ""))
             lbl = lv.label(self.bt_list)
             lbl.set_style_text_font(self.f_ui, 0)
@@ -1207,12 +1343,28 @@ class Nokia770OS:
             lbl.set_width(436)
             lbl.set_text(
                 "TI BRF6150 (Classic BT 1.2)\n\n"
-                "Controller or BlueZ stack is\n"
-                "not loaded yet in this boot.\n\n"
-                "Ready for hci_h4p + BlueZ 5."
+                "BlueZ stack is not installed\n"
+                "in this rootfs image."
             )
             self.lbl_bt_name.set_text("TI BRF6150")
-            self.lbl_bt_info.set_text("Type: Classic BT 1.2\n(Not BLE)\nStatus: " + bst["summary"])
+            self.lbl_bt_info.set_text("Type: Classic BT 1.2\nStatus: " + bst["summary"])
+            return
+
+        if not bst["powered"]:
+            self.bt_devs = []
+            self.lbl_bt_hdr.set_text("Bluetooth (Off)")
+            lbl = lv.label(self.bt_list)
+            lbl.set_style_text_font(self.f_ui, 0)
+            lbl.set_style_text_color(lv.color_hex(COL_MUTED), 0)
+            lbl.set_width(436)
+            lbl.set_text(
+                "Bluetooth is OFF by default\n"
+                "(saves RAM & battery).\n\n"
+                "Tap BT OFF or Search\n"
+                "to turn Bluetooth on."
+            )
+            self.lbl_bt_name.set_text("Bluetooth Off")
+            self.lbl_bt_info.set_text("TI BRF6150 Classic BT 1.2\nPower: OFF\nStack: Stopped")
             return
 
         self.lbl_bt_hdr.set_text("BT (%s)" % bst["summary"][:10])
@@ -1223,7 +1375,7 @@ class Nokia770OS:
             lbl.set_style_text_color(lv.color_hex(COL_MUTED), 0)
             lbl.set_text("No devices yet.\nTap Search to scan.")
             self.lbl_bt_name.set_text("No Devices")
-            self.lbl_bt_info.set_text("Power: %s\nTap Search to discover\nnearby Classic BT devices." % ("ON" if bst["powered"] else "OFF"))
+            self.lbl_bt_info.set_text("Power: ON\nTap Search to discover\nnearby Classic BT devices.")
         else:
             for idx, d in enumerate(self.bt_devs):
                 row = lv.button(self.bt_list)
@@ -1268,12 +1420,23 @@ class Nokia770OS:
         )
 
     def _on_bt_toggle_power(self):
-        bst = bt.get_status()
-        ok, msg = bt.set_power(not bst["powered"])
-        self.lbl_bt_msg.set_style_text_color(lv.color_hex(COL_GREEN if ok else COL_AMBER), 0)
-        self.lbl_bt_msg.set_text(msg)
-        self.refresh_bt_list()
-        self.refresh_status()
+        if self.bt_op is not None:
+            return
+        new_on = not self.bt_status_cache.get("powered", False)
+        if not bt.set_power_async(new_on):
+            self.lbl_bt_msg.set_style_text_color(lv.color_hex(COL_AMBER), 0)
+            self.lbl_bt_msg.set_text("BlueZ not installed.")
+            return
+        self.bt_op = "power"
+        self.bt_op_target = new_on
+        self.bt_op_start = time.ticks_ms()
+        self.bt_last_poll = 0
+        self.bt_spin_i = 0
+        self.lbl_bt_pwr.set_text("BT ..." if new_on else "BT OFF")
+        self.lbl_bt_msg.set_style_text_color(lv.color_hex(COL_AMBER), 0)
+        self.lbl_bt_msg.set_text("[|] %s Bluetooth..." % ("Starting" if new_on else "Stopping"))
+        if self.qm_open:
+            self.qm_bt_sub.set_text("Starting..." if new_on else "Stopping...")
 
     def start_bt_scan(self):
         if self.bt_op is not None:
@@ -1287,7 +1450,7 @@ class Nokia770OS:
         self.bt_last_poll = 0
         self.bt_spin_i = 0
         self.lbl_bt_msg.set_style_text_color(lv.color_hex(COL_AMBER), 0)
-        self.lbl_bt_msg.set_text("[|] Searching Classic BT...")
+        self.lbl_bt_msg.set_text("[|] Starting BT & searching...")
 
     def _on_bt_connect(self):
         if not self.bt_devs or self.bt_sel >= len(self.bt_devs):
@@ -1328,13 +1491,30 @@ class Nokia770OS:
         sp = ("|", "/", "-", "\\")[self.bt_spin_i % 4]
         self.bt_spin_i += 1
         elapsed = time.ticks_diff(now, self.bt_op_start)
-        if self.bt_op == "scan":
+        if self.bt_op == "power":
+            verb = "Starting" if self.bt_op_target else "Stopping"
+            self.lbl_bt_msg.set_text("[%s] %s BT... (%ds)" % (sp, verb, elapsed // 1000))
+            done, ok = bt.power_done()
+            if done or elapsed >= 12000:
+                want_on = self.bt_op_target
+                self.bt_op = None
+                self.bt_op_target = None
+                self.refresh_bt_list()
+                self.lbl_bt_msg.set_style_text_color(lv.color_hex(COL_GREEN if (done and ok) else COL_AMBER), 0)
+                self.lbl_bt_msg.set_text("Bluetooth enabled." if (want_on and self.bt_status_cache["powered"]) else ("Bluetooth disabled." if not want_on else "BT enable timed out."))
+                self._paint_topbar_and_home(self._mem_cache, read_battery_info())
+                if self.qm_open:
+                    self._refresh_qm_values()
+                self._trigger_bg_status(force=True)
+        elif self.bt_op == "scan":
             self.lbl_bt_msg.set_text("[%s] Searching BT... (%ds)" % (sp, elapsed // 1000))
-            if bt.scan_done() or elapsed >= 8000:
+            if bt.scan_done() or elapsed >= 14000:
                 self.bt_op = None
                 self.refresh_bt_list()
+                self._paint_topbar_and_home(self._mem_cache, read_battery_info())
                 self.lbl_bt_msg.set_style_text_color(lv.color_hex(COL_GREEN), 0)
                 self.lbl_bt_msg.set_text("Found %d device(s)." % len(self.bt_devs))
+                self._trigger_bg_status(force=True)
         elif self.bt_op == "connect":
             self.lbl_bt_msg.set_text("[%s] Connecting... (%ds)" % (sp, elapsed // 1000))
             done = False
@@ -1710,9 +1890,14 @@ class Nokia770OS:
         self.qm_wifi_pill.set_text("ON" if w_on else "OFF")
         self.qm_wifi_pill.set_style_text_color(lv.color_hex(COL_GREEN if w_conn else (COL_ACCENT_HI if w_on else COL_MUTED)), 0)
         bst = self.bt_status_cache
-        self.qm_bt_sub.set_text(bst["summary"][:14])
-        self.qm_bt_pill.set_text("ON" if bst["powered"] else "OFF")
-        self.qm_bt_pill.set_style_text_color(lv.color_hex(COL_ACCENT_HI if bst["powered"] else COL_MUTED), 0)
+        if self.bt_op == "power":
+            self.qm_bt_sub.set_text("Starting..." if self.bt_op_target else "Stopping...")
+            self.qm_bt_pill.set_text("...")
+            self.qm_bt_pill.set_style_text_color(lv.color_hex(COL_AMBER), 0)
+        else:
+            self.qm_bt_sub.set_text(bst["summary"][:14])
+            self.qm_bt_pill.set_text("ON" if bst["powered"] else "OFF")
+            self.qm_bt_pill.set_style_text_color(lv.color_hex(COL_ACCENT_HI if bst["powered"] else COL_MUTED), 0)
         fname, _f, _r, _c = self._term_metrics()
         self.qm_font_val.set_text("< %s >" % fname)
         for i, row in enumerate(self.qm_rows):
@@ -1896,14 +2081,16 @@ class Nokia770OS:
     def _toggle_pw_show(self, _e):
         self.pw_show = not self.pw_show
         self.lbl_pw_show.set_text("Hide" if self.pw_show else "Show")
-        self._refresh_pw_fields()
+        self._refresh_pw_fields("pass")
 
-    def _refresh_pw_fields(self):
-        self.lbl_ssid_val.set_text(self.pw_ssid if self.pw_ssid else "SSID (tap to type)")
-        if self.pw_pass:
-            self.lbl_pass_val.set_text(self.pw_pass if self.pw_show else ("*" * len(self.pw_pass)))
-        else:
-            self.lbl_pass_val.set_text("Passphrase (blank = Open)")
+    def _refresh_pw_fields(self, which=None):
+        if which is None or which == "ssid":
+            self.lbl_ssid_val.set_text(self.pw_ssid if self.pw_ssid else "SSID (tap to type)")
+        if which is None or which == "pass":
+            if self.pw_pass:
+                self.lbl_pass_val.set_text(self.pw_pass if self.pw_show else ("*" * len(self.pw_pass)))
+            else:
+                self.lbl_pass_val.set_text("Passphrase (blank = Open)")
 
     def _on_pw_key(self, ch):
         if ch == "\r":
@@ -1914,19 +2101,34 @@ class Nokia770OS:
             return
         if self.pw_focus == "ssid":
             if ch == "\x08":
+                if not self.pw_ssid:
+                    return
                 self.pw_ssid = self.pw_ssid[:-1]
             elif ch == "\x15":
+                if not self.pw_ssid:
+                    return
                 self.pw_ssid = ""
             elif len(self.pw_ssid) < 32:
                 self.pw_ssid += ch
+            else:
+                return
+            self._refresh_pw_fields("ssid")
         else:
             if ch == "\x08":
+                if not self.pw_pass:
+                    return
                 self.pw_pass = self.pw_pass[:-1]
             elif ch == "\x15":
+                if not self.pw_pass:
+                    return
                 self.pw_pass = ""
             elif len(self.pw_pass) < 63:
                 self.pw_pass += ch
-        self._refresh_pw_fields()
+            else:
+                return
+            self._refresh_pw_fields("pass")
+        if self.disp_timer is not None:
+            self.disp_timer.ready()
 
     def _submit_pw_modal(self):
         ssid = self.pw_ssid.strip()
@@ -1973,6 +2175,7 @@ class Nokia770OS:
         self.active_view = name
         views = {
             "home": self.view_home,
+            "settings": self.view_settings,
             "wifi": self.view_wifi,
             "bluetooth": self.view_bt,
             "system": self.view_system,
@@ -2004,6 +2207,8 @@ class Nokia770OS:
                 self.start_wifi_scan()
         elif name == "bluetooth":
             self.refresh_bt_list()
+        elif name == "settings":
+            self.refresh_status()
         elif name == "system":
             self._trigger_bg_status(force=True)
             self.refresh_status()
@@ -2185,7 +2390,7 @@ class Nokia770OS:
                 self.switch_view("terminal")
             return
 
-        # Context 2: Home Launcher 4 + 4 grid
+        # Context 2: Home Launcher 3 + 2 grid
         if self.active_view == "home":
             n = len(self.home_tile_ids)
             if key == "LEFT":
@@ -2195,10 +2400,28 @@ class Nokia770OS:
                 self.home_focus = (self.home_focus + 1) % n
                 self._update_home_focus()
             elif key in ("UP", "DOWN"):
-                self.home_focus = (self.home_focus ^ 4) % n
+                self.home_focus = (3, 3, 4, 0, 2)[self.home_focus]
                 self._update_home_focus()
             elif key == "ENTER":
                 self._launch_home_tile(self.home_focus)
+            elif key == "ZOOM_IN":
+                self.adjust_brightness(10)
+            elif key == "ZOOM_OUT":
+                self.adjust_brightness(-10)
+            return
+
+        # Context 2a: Settings 2 x 2 grid
+        if self.active_view == "settings":
+            if key in ("LEFT", "RIGHT"):
+                self.settings_focus ^= 1
+                self._update_settings_focus()
+            elif key in ("UP", "DOWN"):
+                self.settings_focus ^= 2
+                self._update_settings_focus()
+            elif key == "ENTER":
+                self._launch_settings_tile(self.settings_focus)
+            elif key == "ESC":
+                self.go_back()
             elif key == "ZOOM_IN":
                 self.adjust_brightness(10)
             elif key == "ZOOM_OUT":
@@ -2279,43 +2502,78 @@ class Nokia770OS:
                 self.go_back()
 
     # -------------------- NON-BLOCKING STATUS POLLER & MAIN LOOP --------------------
+    def _set_lbl(self, lbl, txt):
+        """Only call lbl.set_text() when text actually changed (avoids redundant LVGL redraws)."""
+        k = id(lbl)
+        if self._lbl_cache.get(k) != txt:
+            self._lbl_cache[k] = txt
+            lbl.set_text(txt)
+
+    def _set_col(self, obj, col_hex):
+        """Only call set_style_text_color() when color actually changed."""
+        k = id(obj)
+        if self._col_cache.get(k) != col_hex:
+            self._col_cache[k] = col_hex
+            obj.set_style_text_color(lv.color_hex(col_hex), 0)
+
+    def _is_typing(self):
+        if self.pw_modal_open:
+            return True
+        if self.active_view == "mastodon" and self.mastodon is not None:
+            if self.mastodon.compose_open or self.mastodon.login_kb_open:
+                return True
+        if self.active_view == "youtube" and self.youtube is not None:
+            if self.youtube.kb_open:
+                return True
+        return False
+
     def _trigger_bg_status(self, force=False):
         now = time.ticks_ms()
-        if not force and time.ticks_diff(now, self._bg_poll_ts) < 5000:
+        if not force and time.ticks_diff(now, self._bg_poll_ts) < 10000:
             return
         self._bg_poll_ts = now
-        # Single fast async background shell job writes /tmp/n770_stat.txt atomically — ZERO UI blocking!
+        # Minimal-fork POSIX sh status probe: ZERO bluetoothctl calls when BT is off,
+        # and pure sh parameter parsing instead of awk/sed/cut/head subshell storms!
         os.system(
             "( "
-            "USB_IP=$(ip -4 addr show dev usb0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1); "
+            "USB_IP=-; "
+            "for tok in $(ip -4 -o addr show dev usb0 2>/dev/null); do "
+            "  case \"$tok\" in */*) USB_IP=${tok%%/*}; break;; esac; "
+            "done; "
             "W_PRES=0; W_ST=ABSENT; W_SSID=-; W_IP=-; "
             "if [ -d /sys/class/net/wlan0 ]; then "
             "  W_PRES=1; "
             "  if [ -f /tmp/n770_wifi_off ]; then "
             "    W_ST=OFF; "
             "  else "
-            "    W_OUT=$(wpa_cli -i wlan0 status 2>/dev/null || true); "
-            "    W_ST=$(echo \"$W_OUT\" | sed -n 's/^wpa_state=//p' | head -n1); "
-            "    W_SSID=$(echo \"$W_OUT\" | sed -n 's/^ssid=//p' | head -n1); "
-            "    W_IP=$(echo \"$W_OUT\" | sed -n 's/^ip_address=//p' | head -n1); "
-            "    [ -z \"$W_ST\" ] && W_ST=IDLE; "
-            "    [ -z \"$W_SSID\" ] && W_SSID=-; "
-            "    [ -z \"$W_IP\" ] && W_IP=$(ip -4 addr show dev wlan0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1); "
-            "    [ -z \"$W_IP\" ] && W_IP=-; "
+            "    W_ST=IDLE; "
+            "    set -f; OLD_IFS=$IFS; IFS='\n'; "
+            "    for line in $(wpa_cli -i wlan0 status 2>/dev/null); do "
+            "      case \"$line\" in "
+            "        wpa_state=*) W_ST=${line#wpa_state=} ;; "
+            "        ssid=*) W_SSID=${line#ssid=} ;; "
+            "        ip_address=*) W_IP=${line#ip_address=} ;; "
+            "      esac; "
+            "    done; IFS=$OLD_IFS; set +f; "
+            "    if [ \"$W_IP\" = \"-\" ]; then "
+            "      for tok in $(ip -4 -o addr show dev wlan0 2>/dev/null); do "
+            "        case \"$tok\" in */*) W_IP=${tok%%/*}; break;; esac; "
+            "      done; "
+            "    fi; "
             "  fi; "
             "fi; "
             "BT_AVAIL=0; BT_PWR=0; BT_CONN=; "
-            "if [ -n \"$(ls /sys/class/bluetooth 2>/dev/null)\" ]; then "
+            "if [ -x /usr/bin/bluetoothctl ]; then "
             "  BT_AVAIL=1; "
-            "  if [ -x /usr/bin/bluetoothctl ]; then "
-            "    bluetoothctl show 2>/dev/null | grep -q 'Powered: yes' && BT_PWR=1; "
-            "    if [ \"$BT_PWR\" = 1 ]; then "
+            "  if [ -f /var/run/bluetoothd.pid ] && kill -0 \"$(cat /var/run/bluetoothd.pid)\" 2>/dev/null; then "
+            "    if bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then "
+            "      BT_PWR=1; "
             "      BT_CONN=$(bluetoothctl devices Connected 2>/dev/null | sed -n 's/^Device [^ ]* //p' | head -n1); "
             "    fi; "
             "  fi; "
             "fi; "
             "printf 'usb_ip=%s\\nw_pres=%s\\nw_st=%s\\nw_ssid=%s\\nw_ip=%s\\nbt_avail=%s\\nbt_pwr=%s\\nbt_conn=%s\\n' "
-            "\"${USB_IP:--}\" \"$W_PRES\" \"$W_ST\" \"$W_SSID\" \"$W_IP\" \"$BT_AVAIL\" \"$BT_PWR\" \"$BT_CONN\" "
+            "\"$USB_IP\" \"$W_PRES\" \"$W_ST\" \"$W_SSID\" \"$W_IP\" \"$BT_AVAIL\" \"$BT_PWR\" \"$BT_CONN\" "
             ">/tmp/n770_stat.tmp && mv /tmp/n770_stat.tmp /tmp/n770_stat.txt "
             ") >/dev/null 2>&1 &"
         )
@@ -2355,8 +2613,6 @@ class Nokia770OS:
         bt_pwr = kv.get("bt_pwr", "0") == "1"
         bt_conn = kv.get("bt_conn", "")
         if not bt_avail:
-            bt_sum = "BT: no hci0"
-        elif not bt.has_bluetoothctl():
             bt_sum = "BT: no bluez"
         elif not bt_pwr:
             bt_sum = "Off"
@@ -2375,61 +2631,70 @@ class Nokia770OS:
         used, tot = mem_pair
         wst = self.wifi_status_cache
         bst = self.bt_status_cache
-        self.lbl_clock.set_text(read_clock_hm())
+        self._set_lbl(self.lbl_clock, read_clock_hm())
 
-        # Top bar Wi-Fi
+        # Top bar & Settings Wi-Fi
         w_on = wst["state"] not in ("OFF", "ABSENT")
         w_conn = wst["state"] == "COMPLETED" and wst["ssid"] != "-"
         if w_conn:
-            self.lbl_top_wifi_ico.set_style_text_color(lv.color_hex(COL_GREEN), 0)
-            self.lbl_top_wifi.set_text(wst["ssid"][:12])
-            self.lbl_top_wifi.set_style_text_color(lv.color_hex(COL_GREEN), 0)
-            self.home_subs["wifi"].set_text(wst["ssid"][:18])
-            self.home_icons["wifi"].set_style_text_color(lv.color_hex(COL_GREEN), 0)
+            self._set_col(self.lbl_top_wifi_ico, COL_GREEN)
+            self._set_lbl(self.lbl_top_wifi, wst["ssid"][:12])
+            self._set_col(self.lbl_top_wifi, COL_GREEN)
+            if "wifi" in self.settings_subs:
+                self._set_lbl(self.settings_subs["wifi"], wst["ssid"][:22])
+                self._set_col(self.settings_icons["wifi"], COL_GREEN)
         elif not w_on:
-            self.lbl_top_wifi_ico.set_style_text_color(lv.color_hex(0x475569), 0)
-            self.lbl_top_wifi.set_text("")
-            self.lbl_top_wifi.set_style_text_color(lv.color_hex(COL_MUTED), 0)
-            self.home_subs["wifi"].set_text("Off")
-            self.home_icons["wifi"].set_style_text_color(lv.color_hex(COL_MUTED), 0)
+            self._set_col(self.lbl_top_wifi_ico, 0x475569)
+            self._set_lbl(self.lbl_top_wifi, "")
+            self._set_col(self.lbl_top_wifi, COL_MUTED)
+            if "wifi" in self.settings_subs:
+                self._set_lbl(self.settings_subs["wifi"], "Off")
+                self._set_col(self.settings_icons["wifi"], COL_MUTED)
         else:
-            self.lbl_top_wifi_ico.set_style_text_color(lv.color_hex(COL_MUTED), 0)
-            self.lbl_top_wifi.set_text("")
-            self.lbl_top_wifi.set_style_text_color(lv.color_hex(COL_MUTED), 0)
-            self.home_subs["wifi"].set_text(wst["summary"][:18])
-            self.home_icons["wifi"].set_style_text_color(lv.color_hex(COL_TEXT), 0)
+            self._set_col(self.lbl_top_wifi_ico, COL_MUTED)
+            self._set_lbl(self.lbl_top_wifi, "")
+            self._set_col(self.lbl_top_wifi, COL_MUTED)
+            if "wifi" in self.settings_subs:
+                self._set_lbl(self.settings_subs["wifi"], wst["summary"][:22])
+                self._set_col(self.settings_icons["wifi"], COL_TEXT)
 
-        # Top bar BT
+        # Top bar & Settings BT
+        bt_txt = ICO_BT if self.has_big_icons else "BT"
+        self._set_lbl(self.lbl_top_bt, bt_txt)
+        if "bluetooth" in self.settings_subs:
+            self._set_lbl(self.settings_subs["bluetooth"], bst["summary"][:22])
         if bst["powered"]:
-            self.lbl_top_bt.set_text(ICO_BT if self.has_big_icons else "BT")
-            self.lbl_top_bt.set_style_text_color(lv.color_hex(COL_ACCENT_HI), 0)
-            self.home_subs["bluetooth"].set_text(bst["summary"][:18])
-            self.home_icons["bluetooth"].set_style_text_color(lv.color_hex(COL_ACCENT_HI), 0)
+            self._set_col(self.lbl_top_bt, COL_ACCENT_HI)
+            if "bluetooth" in self.settings_icons:
+                self._set_col(self.settings_icons["bluetooth"], COL_ACCENT_HI)
         else:
-            self.lbl_top_bt.set_text(ICO_BT if self.has_big_icons else "BT")
-            self.lbl_top_bt.set_style_text_color(lv.color_hex(0x475569), 0)
-            self.home_subs["bluetooth"].set_text(bst["summary"][:18])
-            self.home_icons["bluetooth"].set_style_text_color(lv.color_hex(COL_MUTED), 0)
+            self._set_col(self.lbl_top_bt, 0x475569)
+            if "bluetooth" in self.settings_icons:
+                self._set_col(self.settings_icons["bluetooth"], COL_MUTED)
 
-        # Top bar Battery
+        # Top bar Battery & Settings System
         if bat is not None:
             is_chg = bat["status"] in ("Charging", "Full")
             bico = ICO_BOLT if bat["status"] == "Charging" else (ICO_BAT_FULL if bat["pct"] >= 70 else (ICO_BAT_MID if bat["pct"] >= 25 else ICO_BAT_LOW))
-            self.lbl_top_bat.set_text(("%s %d%% %.2fV" % (bico if self.has_nf else ("CHG" if is_chg else "BAT"), bat["pct"], bat["mv"] / 1000.0)))
+            self._set_lbl(self.lbl_top_bat, "%s %d%% %.2fV" % (bico if self.has_nf else ("CHG" if is_chg else "BAT"), bat["pct"], bat["mv"] / 1000.0))
             bcol = COL_GREEN if is_chg else (COL_RED if bat["pct"] <= 15 else (COL_AMBER if bat["pct"] <= 30 else COL_TEXT))
-            self.lbl_top_bat.set_style_text_color(lv.color_hex(bcol), 0)
-            self.home_subs["system"].set_text("%d/%dM · %d°C" % (used, tot, bat["temp_c"]))
+            self._set_col(self.lbl_top_bat, bcol)
+            if "system" in self.settings_subs:
+                self._set_lbl(self.settings_subs["system"], "%d/%dM · %d°C" % (used, tot, bat["temp_c"]))
         else:
-            self.lbl_top_bat.set_text("%d/%dM" % (used, tot))
-            self.lbl_top_bat.set_style_text_color(lv.color_hex(COL_MUTED), 0)
-            self.home_subs["system"].set_text("%d/%dM RAM" % (used, tot))
+            self._set_lbl(self.lbl_top_bat, "%d/%dM" % (used, tot))
+            self._set_col(self.lbl_top_bat, COL_MUTED)
+            if "system" in self.settings_subs:
+                self._set_lbl(self.settings_subs["system"], "%d/%dM RAM" % (used, tot))
 
     def refresh_status(self):
         if gc.mem_free() < 512 * 1024:
             gc.collect()
         self._read_bg_status()
         self._trigger_bg_status()
-        mem_pair = read_mem_info()
+        if self.active_view in ("home", "settings", "system"):
+            self._mem_cache = read_mem_info()
+        mem_pair = self._mem_cache
         used, tot = mem_pair
         wst = self.wifi_status_cache
         usb_ip = self.usb_ip_cache
@@ -2437,30 +2702,38 @@ class Nokia770OS:
 
         self._paint_topbar_and_home(mem_pair, bat)
 
-        if bat is not None:
-            is_chg = bat["status"] in ("Charging", "Full")
-            bcol = COL_GREEN if is_chg else (COL_RED if bat["pct"] <= 15 else (COL_AMBER if bat["pct"] <= 30 else COL_TEXT))
-            ac_txt = (" | AC %.2fV" % (bat["ac_mv"] / 1000.0)) if bat["ac_on"] else " | AC unplugged"
-            self.lbl_bat.set_text("Power: %d%% (%.2fV) %s%s" % (bat["pct"], bat["mv"] / 1000.0, bat["status"], ac_txt))
-            self.lbl_bat.set_style_text_color(lv.color_hex(bcol), 0)
-        else:
-            self.lbl_bat.set_text("Power: charger driver not loaded")
+        if self.active_view == "system":
+            if bat is not None:
+                is_chg = bat["status"] in ("Charging", "Full")
+                bcol = COL_GREEN if is_chg else (COL_RED if bat["pct"] <= 15 else (COL_AMBER if bat["pct"] <= 30 else COL_TEXT))
+                ac_txt = (" | AC %.2fV" % (bat["ac_mv"] / 1000.0)) if bat["ac_on"] else " | AC unplugged"
+                self._set_lbl(self.lbl_bat, "Power: %d%% (%.2fV) %s%s" % (bat["pct"], bat["mv"] / 1000.0, bat["status"], ac_txt))
+                self._set_col(self.lbl_bat, bcol)
+            else:
+                self._set_lbl(self.lbl_bat, "Power: charger driver not loaded")
 
-        self.lbl_mem.set_text("RAM: %d / %d MB used (MPy GC: %d KB free)" % (used, tot, gc.mem_free() // 1024))
-        self.lbl_net.set_text("Net: usb0=%s  |  %s (IP: %s)" % (usb_ip, wst["summary"], wst["ip"]))
-        self.lbl_up.set_text("Uptime: " + read_uptime() + "  |  NetSurf: " + ("Ready" if has_netsurf() else "Missing"))
+            self._set_lbl(self.lbl_mem, "RAM: %d / %d MB used (MPy GC: %d KB free)" % (used, tot, gc.mem_free() // 1024))
+            self._set_lbl(self.lbl_net, "Net: usb0=%s  |  %s (IP: %s)" % (usb_ip, wst["summary"], wst["ip"]))
+            self._set_lbl(self.lbl_up, "Uptime: " + read_uptime() + "  |  NetSurf: " + ("Ready" if has_netsurf() else "Missing"))
 
     def run(self):
         last_stat = time.ticks_ms()
         while True:
             now = time.ticks_ms()
+            typing = self._is_typing()
+            need_refr = False
 
             # 1. Smooth slide animation for Quick Menu
-            self._tick_qm_anim(now)
+            if self.qm_anim_active:
+                self._tick_qm_anim(now)
+                need_refr = True
 
             # 2. Context-aware hardware buttons
-            for k in self.hw_buttons.poll():
-                self.handle_hw_key(k)
+            hw_keys = self.hw_buttons.poll()
+            if hw_keys:
+                for k in hw_keys:
+                    self.handle_hw_key(k)
+                need_refr = True
 
             # 3. PTY terminal output
             if self.pty is not None:
@@ -2469,26 +2742,44 @@ class Nokia770OS:
                     fname, _f, rows, _c = self._term_metrics()
                     self.term_lbl.set_text(self.pty.get_visible_text(rows, self.term_scroll))
                     if self.term_scroll > 0:
-                        self.tlbl.set_text("/bin/sh [%s] | PAGE -%d / %d (Dn=Live)" % (fname, self.term_scroll, len(self.pty.lines)))
+                        self._set_lbl(self.tlbl, "/bin/sh [%s] | PAGE -%d / %d (Dn=Live)" % (fname, self.term_scroll, len(self.pty.lines)))
                     else:
-                        self.tlbl.set_text("/bin/sh [%s] | Up/Dn=Page | Zoom=Font" % fname)
+                        self._set_lbl(self.tlbl, "/bin/sh [%s] | Up/Dn=Page | Zoom=Font" % fname)
                     self.pty.dirty = False
+                    need_refr = True
 
-            # 4. Async Wi-Fi, BT & Mastodon pollers
-            self._poll_wifi_op(now)
-            self._poll_bt_op(now)
-            if self.mastodon is not None and self.active_view == "mastodon":
-                self.mastodon.tick(now)
-            if self.youtube is not None and self.active_view == "youtube":
-                self.youtube.tick(now)
+            # 4. Async Wi-Fi, BT, Mastodon & YouTube pollers (paused while typing on keyboard)
+            if not typing:
+                self._poll_wifi_op(now)
+                self._poll_bt_op(now)
+                if self.mastodon is not None and self.active_view == "mastodon":
+                    self.mastodon.tick(now)
+                if self.youtube is not None and self.active_view == "youtube":
+                    self.youtube.tick(now)
 
-            # 5. Periodic status refresh (every 3s)
-            if time.ticks_diff(now, last_stat) >= 3000:
-                self.refresh_status()
-                last_stat = now
+                # 5. Periodic status refresh (every 5s, skipped while typing!)
+                if time.ticks_diff(now, last_stat) >= 5000:
+                    self.refresh_status()
+                    last_stat = now
+            elif self.mastodon is not None and self.active_view == "mastodon":
+                self.mastodon.poll_login_server()
 
-            lv.timer_handler()
-            time.sleep_ms(10)
+            if need_refr and self.disp_timer is not None:
+                self.disp_timer.ready()
+
+            wait_ms = lv.timer_handler()
+            # Use sleep_ms (clock_nanosleep) — NEVER blocking poll(timeout>0), which hits
+            # ~900ms OMAP1 32KHz timer slack stalls on Linux 6.12!
+            if self.screen_off:
+                time.sleep_ms(50)
+            elif typing or self.qm_anim_active:
+                time.sleep_ms(4)
+            else:
+                if wait_ms > 8:
+                    wait_ms = 8
+                elif wait_ms < 4:
+                    wait_ms = 4
+                time.sleep_ms(wait_ms)
 
 
 def main():

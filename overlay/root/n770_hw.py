@@ -65,6 +65,35 @@ _c_ptsname = _libc.func("s", "ptsname", "i")
 _c_ioctl = _libc.func("i", "ioctl", "iIp")
 _c_ioctl_i = _libc.func("i", "ioctl", "iIi")
 
+VOL_PATH = "/etc/n770_volume"
+
+
+def read_volume_pct(default=65):
+    """Read system-wide persisted volume percentage (0..100) from /etc/n770_volume."""
+    try:
+        with open(VOL_PATH, "r") as f:
+            v = int(f.read().strip())
+        return max(0, min(100, v))
+    except Exception:
+        return default
+
+
+def write_volume_pct(pct):
+    """Persist system-wide volume percentage (0..100) atomically to /etc/n770_volume."""
+    pct = max(0, min(100, int(pct)))
+    tmp = VOL_PATH + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            f.write("%d\n" % pct)
+        os.rename(tmp, VOL_PATH)
+        return True
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
 
 def find_input_devices():
     """Return dict of {'touch': path, 'keypads': [paths]} by scanning /sys/class/input."""
@@ -411,9 +440,52 @@ class OnScreenKeyboard:
 
     def __init__(self, parent, width, height, on_key, enter_label="return"):
         self.on_key = on_key
-        self.mode = "lower"  # "lower" | "upper" | "caps" | "sym1" | "sym2"
+        self.mode = None  # "lower" | "upper" | "caps" | "sym1" | "sym2"
         self.enter_label = enter_label
         self._last_shift_ms = 0
+
+        # Pre-compute static maps & ctrl_maps once so Shift/123 switches take 2 C calls (0 loops/allocs)
+        m_lo = list(self.MAP_LOWER); m_lo[-2] = enter_label
+        m_up = list(self.MAP_UPPER); m_up[-2] = enter_label
+        m_cp = list(self.MAP_UPPER); m_cp[23] = "CAPS"; m_cp[-2] = enter_label
+        m_s1 = list(self.MAP_SYM1);  m_s1[-2] = enter_label
+        m_s2 = list(self.MAP_SYM2);  m_s2[-2] = enter_label
+        self._maps = {
+            "lower": m_lo,
+            "upper": m_up,
+            "caps": m_cp,
+            "sym1": m_s1,
+            "sym2": m_s2,
+        }
+
+        nr = lv.buttonmatrix.CTRL.NO_REPEAT
+        hd = lv.buttonmatrix.CTRL.HIDDEN
+        ck = lv.buttonmatrix.CTRL.CHECKED
+
+        # Alpha ctrl map (33 buttons): NO_REPEAT on letters/modifiers, repeat on BKSP & space
+        alpha_base = (
+            [2 | nr] * 10
+            + [1 | hd | nr] + [2 | nr] * 9 + [1 | hd | nr]
+            + [3 | ck | nr] + [2 | nr] * 7 + [3 | ck]
+            + [4 | ck | nr, 12, 4 | ck | nr]
+        )
+        alpha_hi = list(alpha_base)
+        alpha_hi[21] = 3 | nr  # Leave SHIFT/CAPS bright when active
+
+        # Symbol ctrl map (30 buttons)
+        sym_ctrl = (
+            [2 | nr] * 20
+            + [3 | ck | nr] + [3 | nr] * 5 + [3 | ck]
+            + [4 | ck | nr, 12, 4 | ck | nr]
+        )
+
+        self._ctrl_maps = {
+            "lower": alpha_base,
+            "upper": alpha_hi,
+            "caps": alpha_hi,
+            "sym1": sym_ctrl,
+            "sym2": sym_ctrl,
+        }
 
         self.bm = lv.buttonmatrix(parent)
         self.bm.set_size(width, height)
@@ -427,14 +499,14 @@ class OnScreenKeyboard:
         st_bg.set_pad_column(5)
 
         key_font = lv.font_jbmono_nf_22 if hasattr(lv, "font_jbmono_nf_22") else lv.font_montserrat_24
-        st_btn = make_flat_style(0x2A3342, border_hex=0x3F4D63, text_hex=0xFFFFFF, radius=6, pad=0, border_w=1)
+        st_btn = make_flat_style(0x2A3342, border_hex=0x3F4D63, text_hex=0xFFFFFF, radius=5, pad=0, border_w=1)
         st_btn.set_text_font(key_font)
 
         # Dark slate style for modifier keys (via CTRL.CHECKED)
-        st_mod = make_flat_style(0x1B2230, border_hex=0x36445A, text_hex=0xCBD5E1, radius=6, pad=0, border_w=1)
+        st_mod = make_flat_style(0x1B2230, border_hex=0x36445A, text_hex=0xCBD5E1, radius=5, pad=0, border_w=1)
         st_mod.set_text_font(lv.font_jbmono_nf_18 if hasattr(lv, "font_jbmono_nf_18") else lv.font_montserrat_16)
 
-        st_pr = make_flat_style(0x2563EB, border_hex=0x60A5FA, text_hex=0xFFFFFF, radius=6, pad=0, border_w=1)
+        st_pr = make_flat_style(0x2563EB, border_hex=0x60A5FA, text_hex=0xFFFFFF, radius=5, pad=0, border_w=1)
 
         self.bm.add_style(st_bg, 0)
         self.bm.add_style(st_btn, lv.PART.ITEMS)
@@ -442,65 +514,11 @@ class OnScreenKeyboard:
         self.bm.add_style(st_pr, lv.PART.ITEMS | lv.STATE.PRESSED)
 
     def _set_mode(self, mode):
+        if mode == self.mode:
+            return
         self.mode = mode
-        if mode in ("upper", "caps"):
-            m = list(self.MAP_UPPER)
-            if mode == "caps":
-                m[23] = "CAPS"
-        elif mode == "sym1":
-            m = list(self.MAP_SYM1)
-        elif mode == "sym2":
-            m = list(self.MAP_SYM2)
-        else:
-            m = list(self.MAP_LOWER)
-
-        m[-2] = self.enter_label
-        self.bm.set_map(m)
-        self.bm.clear_button_ctrl_all(lv.buttonmatrix.CTRL.HIDDEN | lv.buttonmatrix.CTRL.CHECKED | lv.buttonmatrix.CTRL.NO_REPEAT)
-
-        if mode in ("lower", "upper", "caps"):
-            # Row 1: 0..9 width 2 (total 20)
-            for i in range(10):
-                self.bm.set_button_width(i, 2)
-            # Row 2: 10 (hidden spacer w=1), 11..19 (a..l w=2), 20 (hidden spacer w=1) -> exact iOS centered stagger!
-            self.bm.set_button_width(10, 1)
-            self.bm.set_button_ctrl(10, lv.buttonmatrix.CTRL.HIDDEN)
-            for i in range(11, 20):
-                self.bm.set_button_width(i, 2)
-            self.bm.set_button_width(20, 1)
-            self.bm.set_button_ctrl(20, lv.buttonmatrix.CTRL.HIDDEN)
-            # Row 3: 21=SHIFT(3), 22..28=z..m(2), 29=BKSP(3) (total 20)
-            self.bm.set_button_width(21, 3)
-            for i in range(22, 29):
-                self.bm.set_button_width(i, 2)
-            self.bm.set_button_width(29, 3)
-            # Row 4: 30=123(4), 31=space(12), 32=return(4) (total 20)
-            self.bm.set_button_width(30, 4)
-            self.bm.set_button_width(31, 12)
-            self.bm.set_button_width(32, 4)
-            # Modifier shading (leave SHIFT bright when upper/caps so active state is unmistakable!)
-            if mode == "lower":
-                self.bm.set_button_ctrl(21, lv.buttonmatrix.CTRL.CHECKED | lv.buttonmatrix.CTRL.NO_REPEAT)
-            else:
-                self.bm.set_button_ctrl(21, lv.buttonmatrix.CTRL.NO_REPEAT)
-            self.bm.set_button_ctrl(29, lv.buttonmatrix.CTRL.CHECKED)
-            self.bm.set_button_ctrl(30, lv.buttonmatrix.CTRL.CHECKED | lv.buttonmatrix.CTRL.NO_REPEAT)
-            self.bm.set_button_ctrl(32, lv.buttonmatrix.CTRL.CHECKED | lv.buttonmatrix.CTRL.NO_REPEAT)
-        else:
-            # SYM1 / SYM2: Row 1 (0..9 w=2), Row 2 (10..19 w=2)
-            for i in range(20):
-                self.bm.set_button_width(i, 2)
-            # Row 3: 20=#+=/123(3), 21..25=punctuation(3), 26=BKSP(3)
-            for i in range(20, 27):
-                self.bm.set_button_width(i, 3)
-            # Row 4: 27=ABC(4), 28=space(12), 29=return(4)
-            self.bm.set_button_width(27, 4)
-            self.bm.set_button_width(28, 12)
-            self.bm.set_button_width(29, 4)
-            self.bm.set_button_ctrl(20, lv.buttonmatrix.CTRL.CHECKED | lv.buttonmatrix.CTRL.NO_REPEAT)
-            self.bm.set_button_ctrl(26, lv.buttonmatrix.CTRL.CHECKED)
-            self.bm.set_button_ctrl(27, lv.buttonmatrix.CTRL.CHECKED | lv.buttonmatrix.CTRL.NO_REPEAT)
-            self.bm.set_button_ctrl(29, lv.buttonmatrix.CTRL.CHECKED | lv.buttonmatrix.CTRL.NO_REPEAT)
+        self.bm.set_map(self._maps[mode])
+        self.bm.set_ctrl_map(self._ctrl_maps[mode])
 
     def _on_event(self, _e):
         idx = self.bm.get_selected_button()

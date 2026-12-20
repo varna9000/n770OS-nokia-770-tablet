@@ -195,6 +195,14 @@ static int  cur_layer = OSK_LAYER_ABC;
 static int  shift_mode = 0; /* 0 = lower, 1 = shift (1 char), 2 = CAPS */
 static long long last_shift_ms = 0;
 
+/* Active tap highlight + held-key repeat state (matches LVGL OnScreenKeyboard) */
+static fbtk_widget_t *pressed_widget = NULL;
+static struct kbd_button_s *pressed_btn = NULL;
+static bool pressed_held = false;
+static long long pressed_down_ms = 0;
+static long long pressed_release_at_ms = 0;
+static long long last_repeat_ms = 0;
+
 static long long
 now_ms(void)
 {
@@ -288,11 +296,16 @@ osk_redraw_key(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	};
 	colour fill, bdr, fg;
 	int px_h, tw = 0, tx, ty;
+	bool is_pressed = (widget == pressed_widget);
 	bool is_active_shift = (btn->action == OSK_ACT_SHIFT && shift_mode > 0);
 
-	if (is_active_shift) {
+	if (is_pressed) {
 		fill = COL_BLUE;
 		bdr  = COL_BLUE_BDR;
+		fg   = COL_TXT;
+	} else if (is_active_shift) {
+		fill = COL_KEY;
+		bdr  = COL_KEY_BDR;
 		fg   = COL_TXT;
 	} else if (btn->is_mod) {
 		fill = COL_MOD;
@@ -374,9 +387,28 @@ set_shift_mode(int mode)
 }
 
 static void
+clear_pressed_key(bool redraw_now)
+{
+	fbtk_widget_t *prev = pressed_widget;
+	pressed_widget = NULL;
+	pressed_btn = NULL;
+	pressed_held = false;
+	pressed_release_at_ms = 0;
+	last_repeat_ms = 0;
+	if (prev != NULL && osk_visible) {
+		if (redraw_now) {
+			fbtk_redraw_widget_now(prev);
+		} else {
+			fbtk_request_redraw(prev);
+		}
+	}
+}
+
+static void
 set_layer(int layer)
 {
 	int i;
+	clear_pressed_key(false);
 	cur_layer = layer;
 	for (i = 0; i < 3; i++) {
 		if (osk_layers[i] != NULL) {
@@ -389,16 +421,78 @@ set_layer(int layer)
 }
 
 static int
+osk_leave(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	(void)cbi;
+	if (widget == pressed_widget && pressed_held) {
+		pressed_held = false;
+		pressed_release_at_ms = now_ms();
+	}
+	return 0;
+}
+
+void
+osk_tick(void)
+{
+	long long t;
+	if (!osk_visible || pressed_widget == NULL)
+		return;
+	t = now_ms();
+	if (!pressed_held) {
+		if (pressed_release_at_ms > 0 && t >= pressed_release_at_ms) {
+			clear_pressed_key(true);
+		}
+		return;
+	}
+	/* Match LVGL OnScreenKeyboard: repeat only BKSP and space when held */
+	if (pressed_btn != NULL &&
+	    (pressed_btn->keycode == NSFB_KEY_BACKSPACE ||
+	     pressed_btn->keycode == NSFB_KEY_SPACE)) {
+		if ((t - pressed_down_ms) >= 400 &&
+		    (last_repeat_ms == 0 || (t - last_repeat_ms) >= 90)) {
+			last_repeat_ms = t;
+			send_key(pressed_widget, pressed_btn->keycode, NSFB_EVENT_KEY_DOWN);
+			send_key(pressed_widget, pressed_btn->keycode, NSFB_EVENT_KEY_UP);
+		}
+	}
+}
+
+static int
 osk_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	struct kbd_button_s *btn = cbi->context;
 	bool use_shift;
+	long long t;
+
+	if (cbi->event->type == NSFB_EVENT_KEY_UP) {
+		if (pressed_widget != NULL) {
+			pressed_held = false;
+			t = now_ms();
+			if ((t - pressed_down_ms) < 45) {
+				pressed_release_at_ms = pressed_down_ms + 45;
+			} else {
+				clear_pressed_key(true);
+			}
+		}
+		return 0;
+	}
 
 	if (cbi->event->type != NSFB_EVENT_KEY_DOWN)
 		return 0;
 
+	/* Hide cursor on tap and flash just this key bright blue immediately */
+	fbtk_hide_cursor_now(widget);
+	clear_pressed_key(true);
+	t = now_ms();
+	pressed_widget = widget;
+	pressed_btn = btn;
+	pressed_held = true;
+	pressed_down_ms = t;
+	pressed_release_at_ms = 0;
+	last_repeat_ms = 0;
+	fbtk_redraw_widget_now(widget);
+
 	if (btn->action == OSK_ACT_SHIFT) {
-		long long t = now_ms();
 		if (shift_mode == 0) {
 			last_shift_ms = t;
 			set_shift_mode(1);
@@ -451,7 +545,8 @@ build_layer(fbtk_widget_t *parent, int ww, int wh,
 	int k;
 	if (win == NULL)
 		return NULL;
-	fbtk_set_handler(win, FBTK_CBT_REDRAW, osk_redraw_tray, NULL);
+	fbtk_set_handler(win, FBTK_CBT_REDRAW, NULL, NULL);
+	fbtk_set_handler(win, FBTK_CBT_POINTERENTER, fbtk_hide_ptr, NULL);
 
 	for (k = 0; k < count; k++) {
 		int x = (defs[k].x * ww) / 800;
@@ -468,6 +563,8 @@ build_layer(fbtk_widget_t *parent, int ww, int wh,
 							     &defs[k]);
 		fbtk_set_text(wgt, defs[k].t);
 		fbtk_set_handler(wgt, FBTK_CBT_REDRAW, osk_redraw_key, &defs[k]);
+		fbtk_set_handler(wgt, FBTK_CBT_POINTERENTER, fbtk_hide_ptr, NULL);
+		fbtk_set_handler(wgt, FBTK_CBT_POINTERLEAVE, osk_leave, NULL);
 		if (is_abc) {
 			abc_widgets[k] = wgt;
 			if (defs[k].action == OSK_ACT_SHIFT) {
@@ -489,6 +586,7 @@ fbtk_enable_oskb(fbtk_widget_t *fbtk)
 	if (osk == NULL)
 		return;
 	fbtk_set_handler(osk, FBTK_CBT_REDRAW, osk_redraw_tray, NULL);
+	fbtk_set_handler(osk, FBTK_CBT_POINTERENTER, fbtk_hide_ptr, NULL);
 
 	osk_layers[OSK_LAYER_ABC]  = build_layer(osk, ww, wh, kbd_abc,  ABC_COUNT,  true);
 	osk_layers[OSK_LAYER_SYM1] = build_layer(osk, ww, wh, kbd_sym1, SYM1_COUNT, false);
@@ -506,11 +604,18 @@ map_osk(void)
 	if (osk == NULL)
 		return;
 	root = fbtk_get_root_widget(osk);
-	if (root != NULL)
-		root->u.root.grabbed = NULL;
-	if (!osk_visible) {
-		gui_update_osk_viewport(true, fbtk_get_height(osk));
+	if (osk_visible) {
+		if (root != NULL)
+			root->u.root.grabbed = NULL;
+		return;
 	}
+	if (root != NULL) {
+		root->u.root.grabbed = NULL;
+		root->u.root.prev = NULL;
+	}
+	fbtk_hide_cursor_now(osk);
+	clear_pressed_key(false);
+	gui_update_osk_viewport(true, fbtk_get_height(osk));
 	set_layer(cur_layer);
 	fbtk_set_zorder(osk, INT_MIN);
 	fbtk_set_mapping(osk, true);
@@ -528,6 +633,7 @@ hide_osk(void)
 	int i;
 	if (osk == NULL)
 		return;
+	clear_pressed_key(false);
 	root = fbtk_get_root_widget(osk);
 	if (root != NULL)
 		root->u.root.grabbed = NULL;

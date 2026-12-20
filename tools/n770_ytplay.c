@@ -459,8 +459,58 @@ static int input_poll(struct input_ctx *in)
 
 /* ALSA Hardware Mixer helper (TLV320AIC23 "Digital" controls LHPOUT/RHPOUT headphones;
  * built-in speaker uses fixed-level LOUT/ROUT so speaker volume is scaled instantaneously in DSP!) */
+#define N770_VOL_PATH     "/etc/n770_volume"
+#define N770_VOL_TMP_PATH "/etc/n770_volume.tmp"
 static volatile int g_vol_pct = 65;
+static int g_vol_saved = -1;
+static bool g_vol_dirty = false;
+static int64_t g_vol_dirty_ts = 0;
 static bool g_has_hw_mixer = false;
+
+static int load_persisted_volume(void)
+{
+    int pct = 65;
+    FILE *f = fopen(N770_VOL_PATH, "r");
+    if (f) {
+        int v = 65;
+        if (fscanf(f, "%d", &v) == 1) {
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            pct = v;
+        }
+        fclose(f);
+    }
+    g_vol_pct = pct;
+    g_vol_saved = pct;
+    g_vol_dirty = false;
+    return pct;
+}
+
+static void save_persisted_volume(int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (pct == g_vol_saved) {
+        g_vol_dirty = false;
+        return;
+    }
+    FILE *f = fopen(N770_VOL_TMP_PATH, "w");
+    if (!f) return;
+    int nw = fprintf(f, "%d\n", pct);
+    int rc = fclose(f);
+    if (nw > 0 && rc == 0 && rename(N770_VOL_TMP_PATH, N770_VOL_PATH) == 0) {
+        g_vol_saved = pct;
+        g_vol_dirty = false;
+        return;
+    }
+    unlink(N770_VOL_TMP_PATH);
+}
+
+static void maybe_flush_persisted_volume(int64_t now)
+{
+    if (g_vol_dirty && (now - g_vol_dirty_ts) >= 1500000LL)
+        save_persisted_volume(g_vol_pct);
+}
 
 static bool alsa_headphones_plugged(void)
 {
@@ -489,6 +539,10 @@ static int alsa_set_volume_mode(int pct, bool hp_plugged)
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
     g_vol_pct = pct;
+    if (pct != g_vol_saved) {
+        g_vol_dirty = true;
+        g_vol_dirty_ts = now_us();
+    }
 
     snd_mixer_t *handle = NULL;
     if (snd_mixer_open(&handle, 0) < 0) return -1;
@@ -2240,9 +2294,11 @@ int main(int argc, char **argv)
     if (fb_open(&ps.fb) < 0)
         return 1;
     input_init(&ps.input);
+    load_persisted_volume();
     ps.hp_plugged = alsa_headphones_plugged();
     alsa_set_volume_mode(g_vol_pct, ps.hp_plugged);
-    fprintf(stderr, "n770-ytplay: output=%s\n", ps.hp_plugged ? "stereo-headphones" : "mono-speaker+voice-boost");
+    fprintf(stderr, "n770-ytplay: output=%s vol=%d%%\n",
+            ps.hp_plugged ? "stereo-headphones" : "mono-speaker+voice-boost", g_vol_pct);
 
     draw_loading_screen(&ps, "Connecting to audio stream...");
     open_audio_stream(&ps);
@@ -2320,6 +2376,7 @@ int main(int argc, char **argv)
         while (!g_quit && !ps.audio_eof) {
             handle_controls(&ps);
             int64_t tnow = now_us();
+            maybe_flush_persisted_volume(tnow);
             if (tnow - last_hp_poll >= 1500000LL) {
                 bool hp = alsa_headphones_plugged();
                 if (hp != ps.hp_plugged) {
@@ -2348,6 +2405,7 @@ int main(int argc, char **argv)
             handle_controls(&ps);
             if (g_quit) break;
             int64_t loop_now = now_us();
+            maybe_flush_persisted_volume(loop_now);
             if (loop_now - last_hp_poll >= 2500000LL) {
                 bool hp = alsa_headphones_plugged();
                 if (hp != ps.hp_plugged) {
@@ -2506,6 +2564,8 @@ int main(int argc, char **argv)
     }
 
 done:
+    if (g_vol_dirty)
+        save_persisted_volume(g_vol_pct);
     g_quit = 1;
     wake_audio_threads(&ps);
     if (ps.video_read_started)

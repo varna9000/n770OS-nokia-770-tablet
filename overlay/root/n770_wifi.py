@@ -354,7 +354,7 @@ def forget_network(ssid):
 
 
 def connect_network(ssid, password=""):
-    """Save credentials and connect via wpa_cli + udhcpc."""
+    """Save credentials and connect asynchronously via wpa_cli + udhcpc (zero UI blocking)."""
     if password or ssid not in get_saved_ssids():
         ok, msg = save_network(ssid, password)
         if not ok:
@@ -363,11 +363,22 @@ def connect_network(ssid, password=""):
     if not has_wlan_iface():
         return False, "Profile saved (wlan0 not active)"
 
-    ensure_wpa_running()
-    _run_capture("wpa_cli -i " + IFACE + " reconfigure")
-    _run_capture("wpa_cli -i " + IFACE + " reconnect")
+    try:
+        os.remove(WIFI_OFF_FLAG)
+    except OSError:
+        pass
+    ensure_wpa_conf()
     os.system(
-        "(for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do "
+        "(if ! wpa_cli -i " + IFACE + " ping >/dev/null 2>&1; then "
+        "  ip link set " + IFACE + " up 2>/dev/null || true; "
+        "  rm -f /var/run/wpa_supplicant/" + IFACE + "; "
+        "  wpa_supplicant -B -Dnl80211 -i " + IFACE + " -c " + WPA_CONF + " >/dev/null 2>&1; "
+        "  sleep 1; "
+        "else "
+        "  wpa_cli -i " + IFACE + " reconfigure >/dev/null 2>&1; "
+        "fi; "
+        "wpa_cli -i " + IFACE + " reconnect >/dev/null 2>&1; "
+        "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do "
         "wpa_cli -i " + IFACE + " status 2>/dev/null | grep -q 'wpa_state=COMPLETED' && break; "
         "sleep 1; done; "
         "killall udhcpc 2>/dev/null || true; "
@@ -379,5 +390,5 @@ def connect_network(ssid, password=""):
 def disconnect_network():
     if not has_wlan_iface():
         return False, "wlan0 absent"
-    _run_capture("wpa_cli -i " + IFACE + " disconnect")
+    os.system("wpa_cli -i " + IFACE + " disconnect >/dev/null 2>&1 &")
     return True, "Disconnected"

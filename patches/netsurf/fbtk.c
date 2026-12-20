@@ -388,6 +388,86 @@ fbtk_clip_to_widget(fbtk_widget_t *widget, bbox_t * restrict box)
 
 
 
+/* 1x1 fully transparent cursor bitmap used to hide the pointer over touch-only UI (OSK, @K, @M, menu) */
+static const nsfb_colour_t n770_hidden_ptr_px[1] = { 0 };
+static bool n770_cursor_hidden = false;
+
+bool
+fbtk_is_cursor_hidden(void)
+{
+	return n770_cursor_hidden;
+}
+
+void
+fbtk_set_cursor_hidden(bool hidden)
+{
+	n770_cursor_hidden = hidden;
+}
+
+void
+fbtk_reset_pointer_widget(fbtk_widget_t *widget)
+{
+	fbtk_widget_t *root;
+	if (widget == NULL)
+		return;
+	root = fbtk_get_root_widget(widget);
+	if (root != NULL)
+		root->u.root.prev = NULL;
+}
+
+void
+fbtk_hide_cursor_now(fbtk_widget_t *widget)
+{
+	fbtk_widget_t *root;
+	if (widget == NULL || n770_cursor_hidden)
+		return;
+	root = fbtk_get_root_widget(widget);
+	if (root != NULL && root->u.root.fb != NULL) {
+		n770_cursor_hidden = true;
+		nsfb_cursor_set(root->u.root.fb,
+				n770_hidden_ptr_px,
+				1, 1, 1, 0, 0);
+	}
+}
+
+int
+fbtk_hide_ptr(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	(void)cbi;
+	fbtk_hide_cursor_now(widget);
+	return 0;
+}
+
+void
+fbtk_redraw_widget_now(fbtk_widget_t *widget)
+{
+	fbtk_widget_t *pwidget;
+	fbtk_widget_t *root;
+	nsfb_bbox_t plot_ctx;
+
+	if (widget == NULL)
+		return;
+	pwidget = widget;
+	while (pwidget != NULL) {
+		if (!pwidget->mapped)
+			return;
+		pwidget = pwidget->parent;
+	}
+	root = fbtk_get_root_widget(widget);
+	if (root == NULL || root->u.root.fb == NULL)
+		return;
+
+	plot_ctx.x0 = fbtk_get_absx(widget);
+	plot_ctx.y0 = fbtk_get_absy(widget);
+	plot_ctx.x1 = plot_ctx.x0 + widget->width;
+	plot_ctx.y1 = plot_ctx.y0 + widget->height;
+
+	if (nsfb_plot_set_clip(root->u.root.fb, &plot_ctx)) {
+		fbtk_post_callback(widget, FBTK_CBT_REDRAW);
+	}
+	widget->redraw.needed = false;
+}
+
 /* internally exported function documented in widget.h */
 int
 fbtk_set_ptr(fbtk_widget_t *widget, fbtk_callback_info *cbi)
@@ -395,6 +475,7 @@ fbtk_set_ptr(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fbtk_widget_t *root = fbtk_get_root_widget(widget);
 	struct fbtk_bitmap *bm = cbi->context;
 
+	n770_cursor_hidden = false;
 	nsfb_cursor_set(root->u.root.fb,
 			(nsfb_colour_t *)bm->pixdata,
 			bm->width,

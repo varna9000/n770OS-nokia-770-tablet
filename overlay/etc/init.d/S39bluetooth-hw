@@ -1,11 +1,22 @@
 #!/bin/sh
-# Load Nokia 770 TI BRF6150 Classic Bluetooth 1.2 kernel modules before bluetoothd
+# Load Nokia 770 Wi-Fi (p54spi) at boot; load TI BRF6150 Bluetooth modules on demand.
+
+BT_MODS="bluetooth rfcomm hid-generic hidp bnep uhid hci_h4p_n770"
 
 case "$1" in
   start)
-    echo "Loading Nokia 770 wireless (Wi-Fi + Bluetooth) modules..."
-    for mod in p54spi bluetooth rfcomm hid-generic hidp bnep uhid hci_h4p_n770; do
+    echo "Loading Nokia 770 Wi-Fi module (Bluetooth deferred until enabled)..."
+    modprobe p54spi 2>/dev/null || true
+    ;;
+  start-bt)
+    echo "Loading Nokia 770 TI BRF6150 Bluetooth modules..."
+    for mod in $BT_MODS; do
       modprobe "$mod" 2>/dev/null || true
+    done
+    ;;
+  stop-bt)
+    for mod in hci_h4p_n770 hidp bnep rfcomm bluetooth; do
+      rmmod "$mod" 2>/dev/null || true
     done
     ;;
   stop)
@@ -18,7 +29,7 @@ case "$1" in
     "$0" start
     ;;
   *)
-    echo "Usage: $0 {start|stop|restart}"
+    echo "Usage: $0 {start|start-bt|stop-bt|stop|restart}"
     exit 1
     ;;
 esac

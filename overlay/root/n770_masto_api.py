@@ -656,6 +656,7 @@ class OAuthCallbackServer:
         self.sock = None
         self.instance = DEFAULT_INSTANCE
         self.cb_auth_url = ""
+        self.last_error = ""
 
     def start(self):
         if self.sock is not None:
@@ -665,12 +666,14 @@ class OAuthCallbackServer:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             addr = socket.getaddrinfo("0.0.0.0", self.port)[0][-1]
             s.bind(addr)
-            s.listen(2)
+            s.listen(5)
             s.setblocking(False)
             self.sock = s
+            self.last_error = ""
             return True
-        except Exception:
+        except Exception as e:
             self.sock = None
+            self.last_error = str(e)
             return False
 
     def stop(self):
@@ -684,6 +687,16 @@ class OAuthCallbackServer:
     def set_auth_target(self, instance, cb_auth_url):
         self.instance = instance
         self.cb_auth_url = cb_auth_url
+
+    def _send_all(self, conn, data):
+        mv = memoryview(data)
+        total = len(data)
+        sent = 0
+        while sent < total:
+            n = conn.send(mv[sent:])
+            if not n:
+                break
+            sent += n
 
     def _send_html(self, conn, title, body_html):
         html = (
@@ -710,79 +723,86 @@ class OAuthCallbackServer:
             "Connection: close\r\n\r\n"
         ) % len(raw)
         try:
-            conn.send(hdr.encode("ascii"))
-            conn.send(raw)
+            self._send_all(conn, hdr.encode("ascii"))
+            self._send_all(conn, raw)
         except Exception:
             pass
 
     def poll(self):
-        """Return None, ('cb', code), or ('paste', code)."""
+        """Return None, ('cb', code), or ('paste', code). Handles up to 4 queued connections."""
         if self.sock is None:
             return None
-        try:
-            conn, _addr = self.sock.accept()
-        except OSError:
-            return None
-
         result = None
-        try:
-            conn.settimeout(0.5)
-            req = conn.recv(2048)
-            line = req.split(b"\r\n", 1)[0].decode("ascii", "ignore") if req else ""
-            parts = line.split(" ")
-            path = parts[1] if len(parts) >= 2 else "/"
-
-            if path.startswith("/cb?"):
-                qs = _parse_qs(path.split("?", 1)[1])
-                code = qs.get("code", "").strip()
-                if code:
-                    self._send_html(
-                        conn, "Authorized!",
-                        "<div class=card><h2>Authorized!</h2>"
-                        "<p>Code sent automatically to your Nokia 770. "
-                        "Signing in now — you can close this tab.</p></div>"
-                    )
-                    result = ("cb", code)
-                else:
-                    err = qs.get("error_description") or qs.get("error") or "Authorization cancelled"
-                    self._send_html(conn, "Error", "<div class=card><h2>Error</h2><p>%s</p></div>" % err)
-            elif path.startswith("/paste?"):
-                qs = _parse_qs(path.split("?", 1)[1])
-                code = qs.get("code", "").strip()
-                if code:
-                    self._send_html(
-                        conn, "Code Sent!",
-                        "<div class=card><h2>Code Sent to Nokia 770!</h2>"
-                        "<p>Check your tablet screen — signing in now.</p></div>"
-                    )
-                    result = ("paste", code)
-                else:
-                    self._send_html(conn, "Empty", "<div class=card><p>No code provided.</p></div>")
-            else:
-                if self.cb_auth_url:
-                    btn = (
-                        "<div class=card><h2>1-Click Automatic Sign-In</h2>"
-                        "<p>Server: <b>%s</b></p>"
-                        "<a class='btn masto' href='%s'>Authorize on %s</a></div>"
-                    ) % (self.instance, self.cb_auth_url, self.instance)
-                else:
-                    btn = "<div class=card><p>Waiting for Nokia 770 to finish registering app... Refresh in 3s.</p></div>"
-                paste_form = (
-                    "<div class=card><h2>Or Paste Code / Token</h2>"
-                    "<p>Already copied an OAuth code or Access Token? Paste it here:</p>"
-                    "<form action=/paste method=get>"
-                    "<input name=code placeholder='Paste OAuth code or token...' autofocus />"
-                    "<button class=green type=submit>Send to Nokia 770</button>"
-                    "</form></div>"
-                )
-                self._send_html(conn, "n770OS Mastodon Sign-In", btn + paste_form)
-        except Exception:
-            pass
-        finally:
+        for _ in range(4):
             try:
-                conn.close()
+                conn, _addr = self.sock.accept()
+            except OSError:
+                break
+
+            try:
+                conn.settimeout(0.15)
+                req = conn.recv(2048)
+                if not req:
+                    continue
+                line = req.split(b"\r\n", 1)[0].decode("ascii", "ignore")
+                parts = line.split(" ")
+                path = parts[1] if len(parts) >= 2 else "/"
+
+                if path == "/favicon.ico":
+                    self._send_all(conn, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                elif path.startswith("/cb?"):
+                    qs = _parse_qs(path.split("?", 1)[1])
+                    code = qs.get("code", "").strip()
+                    if code:
+                        self._send_html(
+                            conn, "Authorized!",
+                            "<div class=card><h2>Authorized!</h2>"
+                            "<p>Code sent automatically to your Nokia 770. "
+                            "Signing in now — you can close this tab.</p></div>"
+                        )
+                        result = ("cb", code)
+                    else:
+                        err = qs.get("error_description") or qs.get("error") or "Authorization cancelled"
+                        self._send_html(conn, "Error", "<div class=card><h2>Error</h2><p>%s</p></div>" % err)
+                elif path.startswith("/paste?"):
+                    qs = _parse_qs(path.split("?", 1)[1])
+                    code = qs.get("code", "").strip()
+                    if code:
+                        self._send_html(
+                            conn, "Code Sent!",
+                            "<div class=card><h2>Code Sent to Nokia 770!</h2>"
+                            "<p>Check your tablet screen — signing in now.</p></div>"
+                        )
+                        result = ("paste", code)
+                    else:
+                        self._send_html(conn, "Empty", "<div class=card><p>No code provided.</p></div>")
+                else:
+                    if self.cb_auth_url:
+                        btn = (
+                            "<div class=card><h2>1-Click Automatic Sign-In</h2>"
+                            "<p>Server: <b>%s</b></p>"
+                            "<a class='btn masto' href='%s'>Authorize on %s</a></div>"
+                        ) % (self.instance, self.cb_auth_url, self.instance)
+                    else:
+                        btn = "<div class=card><p>Waiting for Nokia 770 to finish registering app... Refresh in 3s.</p></div>"
+                    paste_form = (
+                        "<div class=card><h2>Or Paste Code / Token</h2>"
+                        "<p>Already copied an OAuth code or Access Token? Paste it here:</p>"
+                        "<form action=/paste method=get>"
+                        "<input name=code placeholder='Paste OAuth code or token...' autofocus />"
+                        "<button class=green type=submit>Send to Nokia 770</button>"
+                        "</form></div>"
+                    )
+                    self._send_html(conn, "n770OS Mastodon Sign-In", btn + paste_form)
             except Exception:
                 pass
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            if result is not None:
+                break
         return result
 
 

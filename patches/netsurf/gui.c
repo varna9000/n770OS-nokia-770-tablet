@@ -676,21 +676,24 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		n770_hide_menu();
 		switch (cbi->event->value.keycode) {
 		case NSFB_KEY_MOUSE_1:
-			browser_window_mouse_click(gw->bw,
-					BROWSER_MOUSE_PRESS_1, x, y);
+			/* Set GUI_DRAG_PRESSED BEFORE browser_window_mouse_click so if
+			 * focusing an <input> opens the OSK (calling gui_update_osk_viewport),
+			 * its reset to GUI_DRAG_NONE is not overwritten back to PRESSED! */
 			gui_drag.state = GUI_DRAG_PRESSED;
 			gui_drag.button = 1;
 			gui_drag.x = x;
 			gui_drag.y = y;
+			browser_window_mouse_click(gw->bw,
+					BROWSER_MOUSE_PRESS_1, x, y);
 			break;
 
 		case NSFB_KEY_MOUSE_3:
-			browser_window_mouse_click(gw->bw,
-					BROWSER_MOUSE_PRESS_2, x, y);
 			gui_drag.state = GUI_DRAG_PRESSED;
 			gui_drag.button = 2;
 			gui_drag.x = x;
 			gui_drag.y = y;
+			browser_window_mouse_click(gw->bw,
+					BROWSER_MOUSE_PRESS_2, x, y);
 			break;
 
 		case NSFB_KEY_MOUSE_4:
@@ -1451,12 +1454,14 @@ static void n770_toggle_menu(void)
 		n770_menu_win = fbtk_create_window(root, fbtk_get_width(root) - mw - 5, 45,
 						   mw, mh, N770_COL_TOPBAR);
 		fbtk_set_handler(n770_menu_win, FBTK_CBT_REDRAW, n770_redraw_menu_box, NULL);
+		fbtk_set_handler(n770_menu_win, FBTK_CBT_POINTERENTER, fbtk_hide_ptr, NULL);
 		for (i = 0; i < N770_MENU_ITEMS; i++) {
 			fbtk_widget_t *b = fbtk_create_text_button(
 				n770_menu_win, 6, 6 + i * 36, mw - 12, 30,
 				n770_menu_def[i].bg, n770_menu_def[i].fg,
 				n770_menu_item_click, (void *)(intptr_t)n770_menu_def[i].act);
 			fbtk_set_text(b, n770_menu_label_for(i));
+			fbtk_set_handler(b, FBTK_CBT_POINTERENTER, fbtk_hide_ptr, NULL);
 			n770_menu_btns[i] = b;
 		}
 	}
@@ -1464,6 +1469,8 @@ static void n770_toggle_menu(void)
 		n770_hide_menu();
 	} else {
 		hide_osk();
+		fbtk_reset_pointer_widget(root);
+		fbtk_hide_cursor_now(root);
 		n770_menu_sel = 0;
 		n770_menu_update_highlight();
 		if (window_list->menu_btn != NULL) {
@@ -1658,6 +1665,7 @@ fb_url_enter(void *pw, char *text)
 static int
 fb_url_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
+	fbtk_set_cursor_hidden(false);
 	framebuffer_set_cursor(&caret_image);
 	return 0;
 }
@@ -1665,6 +1673,7 @@ fb_url_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 static int
 set_ptr_default_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
+	fbtk_set_cursor_hidden(false);
 	framebuffer_set_cursor(&pointer_image);
 	return 0;
 }
@@ -1821,6 +1830,7 @@ create_toolbar(struct gui_window *gw,
 						    N770_COL_BTN, N770_COL_TEXT,
 						    fb_osk_click, gw);
 			fbtk_set_text(widget, "@K");
+			fbtk_set_handler(widget, FBTK_CBT_POINTERENTER, fbtk_hide_ptr, NULL);
 			gw->osk_btn = widget;
 			break;
 
@@ -1831,6 +1841,7 @@ create_toolbar(struct gui_window *gw,
 						    N770_COL_BTN, N770_COL_TEXT,
 						    fb_menu_click, gw);
 			fbtk_set_text(widget, "@M");
+			fbtk_set_handler(widget, FBTK_CBT_POINTERENTER, fbtk_hide_ptr, NULL);
 			gw->menu_btn = widget;
 			break;
 
@@ -2129,6 +2140,7 @@ create_browser_widget(struct gui_window *gw, int toolbar_height, int furniture_w
 	fbtk_set_handler(gw->browser, FBTK_CBT_INPUT, fb_browser_window_input, gw);
 	fbtk_set_handler(gw->browser, FBTK_CBT_CLICK, fb_browser_window_click, gw);
 	fbtk_set_handler(gw->browser, FBTK_CBT_STRIP_FOCUS, fb_browser_window_strip_focus, gw);
+	fbtk_set_handler(gw->browser, FBTK_CBT_POINTERENTER, set_ptr_default_move, gw);
 	fbtk_set_handler(gw->browser, FBTK_CBT_POINTERMOVE, fb_browser_window_move, gw);
 }
 
@@ -2507,6 +2519,9 @@ gui_window_set_status(struct gui_window *g, const char *text)
 static void
 gui_window_set_pointer(struct gui_window *g, gui_pointer_shape shape)
 {
+	if (fbtk_is_cursor_hidden())
+		return;
+
 	switch (shape) {
 	case GUI_POINTER_POINT:
 		framebuffer_set_cursor(&hand_image);

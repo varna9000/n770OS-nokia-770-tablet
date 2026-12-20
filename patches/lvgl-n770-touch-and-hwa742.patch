@@ -1,0 +1,271 @@
+--- /workspace/lv_micropython/user_modules/lv_binding_micropython/lv_conf.h.orig_n770	2026-12-20 20:44:22.364447010 +0000
++++ /workspace/lv_micropython/user_modules/lv_binding_micropython/lv_conf.h	2026-12-20 20:44:22.367447010 +0000
+@@ -43,7 +43,7 @@
+  */
+ 
+ #define LV_USE_STDLIB_MALLOC    LV_STDLIB_MICROPYTHON
+-#define LV_USE_STDLIB_STRING    LV_STDLIB_BUILTIN
++#define LV_USE_STDLIB_STRING    LV_STDLIB_CLIB
+ #define LV_USE_STDLIB_SPRINTF   LV_STDLIB_BUILTIN
+ 
+ #define LV_STDINT_INCLUDE       <stdint.h>
+@@ -74,7 +74,7 @@
+  *====================*/
+ 
+ /** Default display refresh, input device read and animation step period. */
+-#define LV_DEF_REFR_PERIOD  33      /**< [ms] */
++#define LV_DEF_REFR_PERIOD  16      /**< [ms] */
+ 
+ /** Default Dots Per Inch. Used to initialize default sizes such as widgets sized, style paddings.
+  * (Not so important, you can adjust it to modify default sizes and spaces.) */
+@@ -1363,7 +1363,7 @@
+     #define LV_LINUX_FBDEV_BSD           0
+     #define LV_LINUX_FBDEV_RENDER_MODE   LV_DISPLAY_RENDER_MODE_PARTIAL
+     #define LV_LINUX_FBDEV_BUFFER_COUNT  0
+-    #define LV_LINUX_FBDEV_BUFFER_SIZE   60
++    #define LV_LINUX_FBDEV_BUFFER_SIZE   120
+     #define LV_LINUX_FBDEV_MMAP          1
+ #endif
+ 
+--- /workspace/lv_micropython/user_modules/lv_binding_micropython/lvgl/src/drivers/evdev/lv_evdev.c.orig_n770	2026-12-20 20:44:22.365447010 +0000
++++ /workspace/lv_micropython/user_modules/lv_binding_micropython/lvgl/src/drivers/evdev/lv_evdev.c	2026-12-20 20:44:22.369447010 +0000
+@@ -152,10 +152,19 @@
+     lv_evdev_t * dsc = lv_indev_get_driver_data(indev);
+     LV_ASSERT_NULL(dsc);
+ 
+-    /*Update dsc with buffered events*/
++    /*Update dsc with buffered events; break at SYN_REPORT on press/release transitions
++     * so quick taps on resistive touchscreens (ADS7846) are never swallowed.*/
+     struct input_event in = { 0 };
+     ssize_t br;
++    bool state_changed = false;
+     while((br = read(dsc->fd, &in, sizeof(in))) > 0) {
++        if(in.type == EV_SYN && in.code == SYN_REPORT) {
++            if(state_changed) {
++                data->continue_reading = true;
++                break;
++            }
++            continue;
++        }
+         if(in.type == EV_REL) {
+             if(in.code == REL_X) dsc->root_x += in.value;
+             else if(in.code == REL_Y) dsc->root_y += in.value;
+@@ -164,14 +173,22 @@
+             if(in.code == ABS_X || in.code == ABS_MT_POSITION_X) dsc->root_x = in.value;
+             else if(in.code == ABS_Y || in.code == ABS_MT_POSITION_Y) dsc->root_y = in.value;
+             else if(in.code == ABS_MT_TRACKING_ID) {
+-                if(in.value == -1) dsc->state = LV_INDEV_STATE_RELEASED;
+-                else if(in.value == 0) dsc->state = LV_INDEV_STATE_PRESSED;
++                lv_indev_state_t ns = (in.value == -1) ? LV_INDEV_STATE_RELEASED :
++                                      (in.value == 0)  ? LV_INDEV_STATE_PRESSED : dsc->state;
++                if(ns != dsc->state) {
++                    dsc->state = ns;
++                    state_changed = true;
++                }
+             }
+         }
+         else if(in.type == EV_KEY) {
+             if(in.code == BTN_MOUSE || in.code == BTN_TOUCH) {
+-                if(in.value == 0) dsc->state = LV_INDEV_STATE_RELEASED;
+-                else if(in.value == 1) dsc->state = LV_INDEV_STATE_PRESSED;
++                lv_indev_state_t ns = (in.value == 0) ? LV_INDEV_STATE_RELEASED :
++                                      (in.value == 1) ? LV_INDEV_STATE_PRESSED : dsc->state;
++                if(ns != dsc->state) {
++                    dsc->state = ns;
++                    state_changed = true;
++                }
+             }
+             else {
+                 dsc->key = _evdev_process_key(in.code);
+--- /workspace/lv_micropython/user_modules/lv_binding_micropython/lvgl/src/drivers/display/fb/lv_linux_fbdev.c.orig_n770	2026-12-20 20:44:22.365447010 +0000
++++ /workspace/lv_micropython/user_modules/lv_binding_micropython/lvgl/src/drivers/display/fb/lv_linux_fbdev.c	2026-12-20 20:53:39.009543003 +0000
+@@ -16,6 +16,7 @@
+ #include <fcntl.h>
+ #include <sys/mman.h>
+ #include <sys/ioctl.h>
++#include <signal.h>
+ #include <time.h>
+ 
+ #if LV_LINUX_FBDEV_BSD
+@@ -33,6 +34,24 @@
+  *      DEFINES
+  *********************/
+ 
++#if !LV_LINUX_FBDEV_BSD
++struct n770_omapfb_update_window {
++    uint32_t x, y;
++    uint32_t width, height;
++    uint32_t format;
++    uint32_t out_x, out_y;
++    uint32_t out_width, out_height;
++    uint32_t reserved[8];
++};
++
++#define N770_OMAPFB_SYNC_GFX        _IO('O', 37)
++#define N770_OMAPFB_SET_UPDATE_MODE _IOW('O', 40, int)
++#define N770_OMAPFB_UPDATE_WINDOW   _IOW('O', 54, struct n770_omapfb_update_window)
++#define N770_OMAPFB_AUTO_UPDATE     1
++#define N770_OMAPFB_MANUAL_UPDATE   2
++#define N770_OMAPFB_COLOR_RGB565    0
++#endif
++
+ /**********************
+  *      TYPEDEFS
+  **********************/
+@@ -67,6 +86,15 @@
+     long int screensize;
+     int fbfd;
+     bool force_refresh;
++#if !LV_LINUX_FBDEV_BSD
++    bool omapfb_manual;
++    bool omapfb_dma_pending;
++    bool omapfb_has_dirty;
++    int32_t dirty_x1;
++    int32_t dirty_y1;
++    int32_t dirty_x2;
++    int32_t dirty_y2;
++#endif
+ } lv_linux_fb_t;
+ 
+ /**********************
+@@ -80,6 +108,59 @@
+  *  STATIC VARIABLES
+  **********************/
+ 
++#if !LV_LINUX_FBDEV_BSD
++static volatile sig_atomic_t g_omapfb_fd = -1;
++
++static void n770_omapfb_restore_auto(void)
++{
++    if(g_omapfb_fd >= 0) {
++        int mode = N770_OMAPFB_AUTO_UPDATE;
++        (void)ioctl(g_omapfb_fd, N770_OMAPFB_SYNC_GFX);
++        (void)ioctl(g_omapfb_fd, N770_OMAPFB_SET_UPDATE_MODE, &mode);
++        g_omapfb_fd = -1;
++    }
++}
++
++static void n770_omapfb_sig_handler(int sig)
++{
++    n770_omapfb_restore_auto();
++    signal(sig, SIG_DFL);
++    raise(sig);
++}
++
++static void n770_omapfb_submit_rect(lv_linux_fb_t * dsc, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
++{
++    int32_t max_x = (int32_t)dsc->vinfo.xres - 1;
++    int32_t max_y = (int32_t)dsc->vinfo.yres - 1;
++    if(x1 < 0) x1 = 0;
++    if(y1 < 0) y1 = 0;
++    if(x2 > max_x) x2 = max_x;
++    if(y2 > max_y) y2 = max_y;
++    if(x2 < x1 || y2 < y1) return;
++    /* Align x to even pixel and width to even pixels so HWA742 does 1 DMA instead of splitting 1px edges */
++    x1 &= ~1;
++    if(((x2 - x1 + 1) & 1) != 0) {
++        if(x2 < max_x) x2++;
++        else if(x2 > x1) x2--;
++    }
++
++    struct n770_omapfb_update_window win;
++    lv_memzero(&win, sizeof(win));
++    win.x = (uint32_t)x1;
++    win.y = (uint32_t)y1;
++    win.width = (uint32_t)(x2 - x1 + 1);
++    win.height = (uint32_t)(y2 - y1 + 1);
++    win.out_x = win.x;
++    win.out_y = win.y;
++    win.out_width = win.width;
++    win.out_height = win.height;
++    win.format = N770_OMAPFB_COLOR_RGB565;
++    if(ioctl(dsc->fbfd, N770_OMAPFB_UPDATE_WINDOW, &win) == 0) {
++        dsc->omapfb_dma_pending = true;
++    }
++}
++#endif
++
+ /**********************
+  *      MACROS
+  **********************/
+@@ -198,6 +279,21 @@
+ 
+     LV_LOG_INFO("The framebuffer device was mapped to memory successfully");
+ 
++#if !LV_LINUX_FBDEV_BSD
++    {
++        int man_mode = N770_OMAPFB_MANUAL_UPDATE;
++        if(ioctl(dsc->fbfd, N770_OMAPFB_SET_UPDATE_MODE, &man_mode) == 0) {
++            dsc->omapfb_manual = true;
++            dsc->omapfb_dma_pending = false;
++            dsc->omapfb_has_dirty = false;
++            g_omapfb_fd = dsc->fbfd;
++            atexit(n770_omapfb_restore_auto);
++            signal(SIGTERM, n770_omapfb_sig_handler);
++            signal(SIGINT, n770_omapfb_sig_handler);
++        }
++    }
++#endif
++
+     switch(dsc->vinfo.bits_per_pixel) {
+         case 16:
+             lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
+@@ -324,10 +420,23 @@
+ 
+     /* Ensure that we're within the framebuffer's bounds */
+     if(area->x2 < 0 || area->y2 < 0 || area->x1 > (int32_t)dsc->vinfo.xres - 1 || area->y1 > (int32_t)dsc->vinfo.yres - 1) {
++#if !LV_LINUX_FBDEV_BSD
++        if(dsc->omapfb_manual && dsc->omapfb_has_dirty && lv_display_flush_is_last(disp)) {
++            n770_omapfb_submit_rect(dsc, dsc->dirty_x1, dsc->dirty_y1, dsc->dirty_x2, dsc->dirty_y2);
++            dsc->omapfb_has_dirty = false;
++        }
++#endif
+         lv_display_flush_ready(disp);
+         return;
+     }
+ 
++#if !LV_LINUX_FBDEV_BSD
++    if(dsc->omapfb_manual && !dsc->omapfb_has_dirty && dsc->omapfb_dma_pending) {
++        (void)ioctl(dsc->fbfd, N770_OMAPFB_SYNC_GFX);
++        dsc->omapfb_dma_pending = false;
++    }
++#endif
++
+     uint32_t fb_pos =
+         (area->x1 + dsc->vinfo.xoffset) * px_size +
+         (area->y1 + dsc->vinfo.yoffset) * dsc->finfo.line_length;
+@@ -353,6 +462,34 @@
+         }
+     }
+ 
++#if !LV_LINUX_FBDEV_BSD
++    if(dsc->omapfb_manual) {
++        if(!dsc->omapfb_has_dirty) {
++            dsc->dirty_x1 = area->x1;
++            dsc->dirty_y1 = area->y1;
++            dsc->dirty_x2 = area->x2;
++            dsc->dirty_y2 = area->y2;
++            dsc->omapfb_has_dirty = true;
++        }
++        else if(area->x1 == dsc->dirty_x1 && area->x2 == dsc->dirty_x2 &&
++                area->y1 <= dsc->dirty_y2 + 1 && area->y2 >= dsc->dirty_y1 - 1) {
++            if(area->y1 < dsc->dirty_y1) dsc->dirty_y1 = area->y1;
++            if(area->y2 > dsc->dirty_y2) dsc->dirty_y2 = area->y2;
++        }
++        else {
++            n770_omapfb_submit_rect(dsc, dsc->dirty_x1, dsc->dirty_y1, dsc->dirty_x2, dsc->dirty_y2);
++            dsc->dirty_x1 = area->x1;
++            dsc->dirty_y1 = area->y1;
++            dsc->dirty_x2 = area->x2;
++            dsc->dirty_y2 = area->y2;
++        }
++        if(lv_display_flush_is_last(disp) && dsc->omapfb_has_dirty) {
++            n770_omapfb_submit_rect(dsc, dsc->dirty_x1, dsc->dirty_y1, dsc->dirty_x2, dsc->dirty_y2);
++            dsc->omapfb_has_dirty = false;
++        }
++    }
++#endif
++
+     if(dsc->force_refresh) {
+         dsc->vinfo.activate |= FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+         if(ioctl(dsc->fbfd, FBIOPUT_VSCREENINFO, &(dsc->vinfo)) == -1) {

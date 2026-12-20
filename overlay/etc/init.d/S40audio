@@ -1,5 +1,35 @@
 #!/bin/sh
 # Load Nokia 770 ALSA SoC audio driver (OMAP1710 McBSP1/McBSP3 + TI TLV320AIC23B)
+# Restores system-wide persisted volume from /etc/n770_volume (0..100, default 65).
+
+VOL_FILE="/etc/n770_volume"
+
+apply_volume() {
+  VOL=65
+  if [ -r "$VOL_FILE" ]; then
+    RAW="$(tr -cd '0-9' < "$VOL_FILE" | head -c 3)"
+    if [ -n "$RAW" ]; then
+      VOL="$RAW"
+    fi
+  fi
+  [ "$VOL" -lt 0 ] 2>/dev/null && VOL=0
+  [ "$VOL" -gt 100 ] 2>/dev/null && VOL=100
+
+  if amixer -c 0 cget name='Headphone Jack Switch' 2>/dev/null | grep -q 'values=on'; then
+    if [ "$VOL" -eq 0 ]; then
+      HW=0
+    else
+      HW=$((75 + (46 * VOL) / 100))
+    fi
+  else
+    if [ "$VOL" -eq 0 ]; then
+      HW=0
+    else
+      HW=127
+    fi
+  fi
+  amixer -q cset name="Digital Playback Volume" "${HW},${HW}" 2>/dev/null || true
+}
 
 case "$1" in
   start)
@@ -7,12 +37,12 @@ case "$1" in
     for mod in snd-soc-omap-mcbsp snd-soc-tlv320aic23-i2c snd-soc-nokia770; do
       modprobe "$mod" 2>/dev/null || true
     done
-    # Set comfortable default volume (~80%) and unmute DAC + Output Mixer
+    # Restore saved system volume and unmute DAC + Output Mixer
     if command -v amixer >/dev/null 2>&1 && [ -e /dev/snd/controlC0 ]; then
       amixer -q cset name="Digital Playback Switch" on 2>/dev/null || true
       amixer -q cset name="Output Mixer Playback Switch" on 2>/dev/null || true
       amixer -q cset name="Playback De-emphasis" 0 2>/dev/null || true
-      amixer -q cset name="Digital Playback Volume" 123,123 2>/dev/null || true
+      apply_volume
       amixer -q sset 'Speaker Mode' 'Auto' 2>/dev/null || true
     fi
     ;;
